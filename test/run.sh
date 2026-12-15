@@ -51,6 +51,17 @@ until_ok "t capture-pane -p -t hq:control | grep -q 'claude ›'"; sleep 1
 ok "its sessions get that name"          'grep -q "\"name\": \"lobby\"" ~/.claude/fake-agents.json'
 until_ok "t capture-pane -p -t hq:control | grep -q 'claude ›'"; sleep 1
 
+# a session you only opened is not waiting on you; one that asked something is
+talk=$(ls "$HOME"/.claude/projects/*/"$sid.jsonl")
+row() { "$hq" _refresh x | plain | grep "^attach	me	$id	"; }
+ok "every row names its account"         '[[ $(row) == *"	 me   "* ]] && grep -q "	 work  ◦ " "$HOME/list"'
+ok "an unused session is not waiting"    '[[ $(row) == *"○ "*"nothing asked yet"* ]] && grep -q "2 not started" ~/.cache/hq/label && ! grep -q waiting ~/.cache/hq/label'
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}' > "$talk"
+ok "one stopped at its first tool call is" '[[ $(row) == *"● "* ]]'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Which one?"}]}}' > "$talk"
+ok "and so is one that asked something"  '[[ $(row) == *"● "*"Which one?"* ]] && grep -q "1 waiting" ~/.cache/hq/label'
+: > "$talk"
+
 # hooks
 hook() { echo "{\"session_id\":\"$sid\",\"hook_event_name\":\"$1\",\"message\":\"${2:-}\"}" | "$root/lib/hq-hook"; }
 count() { t show-options -gqv @hq_count; }

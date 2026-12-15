@@ -12,7 +12,7 @@ One screen lists every Claude session you have running and every project you cou
 - **Projects and sessions in one list.** Waiting sessions come first, then every git repo in your projects folder, most recently touched first. The preview shows the last exchange, or the project's README and recent commits.
 - **See who is waiting on you.** Sessions that need you appear by name in the tmux status bar. Click a name to answer it in a popup, or press a key to open whichever has waited longest.
 - **Search every past conversation.** `ctrl-s` looks through everything you and Claude said, in any project, and reopens the one you pick.
-- **More than one Claude account.** Give each account a folder, and work projects can never start on your personal login.
+- **More than one Claude account.** Give each account a folder, and work projects can never start on your personal login. Every row starts with its account's name.
 
 It is a bash script and a Python file with no packages to install. Sessions are Claude Code's own [background sessions](https://code.claude.com/docs/en/agent-view), so they survive closing the window, or hq itself.
 

@@ -53,11 +53,12 @@ DIM = fg("#928374")
 FAINT = fg("#665c54")
 TEXT = fg("#d4be98")
 ORANGE = "#e78a4e"
-ORDER = {"blocked": 0, "working": 1, "done": 2}
+ORDER = {"blocked": 0, "working": 1, "done": 2, "idle": 3}
 GLYPH = {
     "blocked": fg("#d8a657", "1;") + "●" + OFF,
     "working": fg("#a9b665", "1;") + "◐" + OFF,
     "done": fg("#d3869b") + "✓" + OFF,
+    "idle": DIM + "○" + OFF,      # open, but nothing asked yet
 }
 STATUS_DOT = {
     "active": "#a9b665", "maintain": "#89b482", "paused": "#e78a4e",
@@ -65,12 +66,14 @@ STATUS_DOT = {
 }
 
 
-def bar(acct, faint=False):
-    return fg("#504945" if faint else ACCT[acct]) + "▍" + OFF
-
-
-def acct_col(acct):
-    return fg(ACCT[acct]) + acct.ljust(WIDE) + OFF + " " if WIDE else ""
+def tag(acct, faint=False):
+    """What every row starts with: the account's name, or a thin bar when there is only one.
+    The first account is plain text and the others are filled in, so they differ by more than colour."""
+    colour = "#504945" if faint else ACCT[acct]
+    if not WIDE:
+        return fg(colour) + "▍" + OFF
+    fill = "" if acct == NAMES[0] else "7;"
+    return fg(colour, "1;" + fill) + " " + acct.ljust(WIDE) + " " + OFF
 
 
 def account(path):
@@ -170,7 +173,13 @@ def background(rows):
 
 def running_sessions():
     rows = [r for r in background(agents()) if r.get("active")]
-    rows.sort(key=lambda r: (ORDER.get(r.get("state"), 3), -(r.get("startedAt") or 0)))
+    for r in rows:
+        r["line"] = session_line(r["acct"], r.get("sessionId", ""))
+        # Claude calls a session "blocked" from the moment it opens, when all it
+        # needs is a first prompt. That isn't waiting on you.
+        if r.get("state") == "blocked" and r["line"] == NOTHING:
+            r["state"] = "idle"
+    rows.sort(key=lambda r: (ORDER.get(r.get("state"), 4), -(r.get("startedAt") or 0)))
     return [(r["acct"], r) for r in rows]
 
 
@@ -252,12 +261,16 @@ def one_line(text, limit=200):
     return s if len(s) <= limit else s[: limit - 1] + "…"
 
 
+NOTHING = "nothing asked yet"
+
+
 def session_line(acct, sid):
+    """Claude's last line in a session, or NOTHING if it was opened and never used."""
     if not sid:
         return ""
     hits = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[acct], sid))
     if not hits:
-        return ""
+        return NOTHING   # Claude writes the transcript at the first prompt
     try:
         # Transcripts carry tool output and screenshots, so the last words can
         # sit a few MB back; widen the window until they turn up.
@@ -265,13 +278,16 @@ def session_line(acct, sid):
             user, claude = exchange(hits[0], nbytes=nbytes)
             if user or claude:
                 break
+        # A turn can start with a command and hold only tool calls so far.
+        used = user or claude or os.path.getsize(hits[0]) > nbytes or \
+            any(re.search(r'"type":\s*"assistant"', l) for l in tail_lines(hits[0], nbytes))
     except OSError:
         return ""
     if claude:
         return one_line(claude)
     if user:
         return "you: " + one_line(user)
-    return "no messages yet"
+    return "" if used else NOTHING
 
 
 # --- search -----------------------------------------------------------------
@@ -444,9 +460,9 @@ def cmd_search(query):
             line = conv["title"] or around(conv["msgs"][0][1], [], 0, 160)
         line = strip_ansi(line)
         shown = name if len(name) <= 24 else name[:23] + "…"
-        print("%s\t%s\t%s\t%s %s %s%s%s%s%s%s%4s  %s%s\t%s\t%s\t%s" % (
-            action, acct, sid, bar(acct, action == "gone"), mark, TEXT, marked(shown, words, TEXT), OFF,
-            pad(shown, 25), acct_col(acct), DIM, age(-when), marked(line, words, DIM), OFF,
+        print("%s\t%s\t%s\t%s %s %s%s%s%s%s%4s  %s%s\t%s\t%s\t%s" % (
+            action, acct, sid, tag(acct, action == "gone"), mark, TEXT, marked(shown, words, TEXT), OFF,
+            pad(shown, 25), DIM, age(-when), marked(line, words, DIM), OFF,
             folder, strip_ansi(name).replace("\t", " "), run["id"] if run else ""))
 
 
@@ -702,41 +718,40 @@ def cmd_list():
     running = running_sessions()
     busy = {os.path.realpath(r.get("cwd") or HOME) for _, r in running}
     rows_all, rows_short = [], []
-    counts = {"blocked": 0, "working": 0, "done": 0}
+    counts = {"blocked": 0, "working": 0, "done": 0, "idle": 0}
 
     def emit(row, keep=True):
         rows_all.append(row)
         if keep:
             rows_short.append(row)
 
-    # Running sessions: account bar, state, name, account, age, Claude's last line.
+    # Running sessions: account, state, name, age, Claude's last line.
     for acct, r in running:
         cwd = r.get("cwd") or HOME
         name = r.get("name") or r["id"]
         st = r.get("state", "?")
         counts[st] = counts.get(st, 0) + 1
-        done = st == "done"
+        quiet = st in ("done", "idle")
         nm = name[:24]
-        look = fg("#a89984", "3;") if done else (BOLD + TEXT if st == "blocked" else TEXT)
-        line = session_line(acct, r.get("sessionId", ""))
+        look = fg("#a89984", "3;") if quiet else (BOLD + TEXT if st == "blocked" else TEXT)
         when = age((r.get("startedAt") or 0) / 1000)
-        disp = "%s %s %s%s%s%s%s%s%4s%s  %s%s%s" % (
-            bar(acct, done), GLYPH.get(st, "?"), look, nm, OFF, pad(nm, 25),
-            acct_col(acct), DIM, when, OFF,
-            FAINT if done else DIM, line, OFF)
+        disp = "%s %s %s%s%s%s%s%4s%s  %s%s%s" % (
+            tag(acct), GLYPH.get(st, "?"), look, nm, OFF, pad(nm, 25),
+            DIM, when, OFF,
+            FAINT if quiet else DIM, r["line"], OFF)
         emit("attach\t%s\t%s\t%s\t%s\t%s\t%s" % (acct, r["id"], disp, cwd, name, r.get("sessionId", "")))
 
     # A new scratchpad, then the scratchpads you have.
     first = NAMES[0]
     other = "   " + FAINT + "ctrl-t: on " + NAMES[1] + OFF if WIDE else ""
     emit("scratch\t%s\t%s\t%s %s+%s %snew scratchpad%s%s\t%s\tscratch\t" % (
-        first, SCRATCH[first], bar(first), fg(ORANGE, "1;"), OFF, fg(ORANGE), OFF, other, SCRATCH[first]))
+        first, SCRATCH[first], tag(first), fg(ORANGE, "1;"), OFF, fg(ORANGE), OFF, other, SCRATCH[first]))
 
     def project_row(path, dot, label_dirs, label_name, extra, when, acct, desc=""):
         vis = label_dirs + label_name
         return "new\t%s\t%s\t%s %s %s%s%s%s%s%s%s%s%s%4s%s  %s%s%s\t%s\t%s\t" % (
-            acct, path, bar(acct), dot, DIM, label_dirs, OFF, TEXT, label_name, OFF,
-            extra, pad(vis + strip_ansi(extra), 40), DIM, age(when) if when else "", OFF,
+            acct, path, tag(acct), dot, DIM, label_dirs, OFF, TEXT, label_name, OFF,
+            extra, pad(vis + strip_ansi(extra), 44), DIM, age(when) if when else "", OFF,
             FAINT, desc, OFF, path, label_name)
 
     scratches = []
@@ -811,6 +826,7 @@ def cmd_list():
     bits = ["%d waiting" % counts["blocked"]] if counts["blocked"] else []
     bits += ["%d working" % counts["working"]] if counts["working"] else []
     bits += ["%d done" % counts["done"]] if counts["done"] else []
+    bits += ["%d not started" % counts["idle"]] if counts["idle"] else []
     bits += ["%d projects" % nproj]
     label = " hq · " + " · ".join(bits) + " "
 
@@ -852,7 +868,7 @@ def preview_session(acct, sid, cwd, width):
     print(heading(acct, cwd))
     hits = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[acct], sid)) if sid else []
     if not hits:
-        print(DIM + "(no transcript found)" + OFF)
+        print(DIM + "(%s)" % NOTHING + OFF)
         return
     user, claude = exchange(hits[0], nbytes=4000000)
     if user:
@@ -862,7 +878,7 @@ def preview_session(acct, sid, cwd, width):
     elif user:
         print(DIM + "(claude has not answered yet)" + OFF)
     else:
-        print(DIM + "(no messages yet)" + OFF)
+        print(DIM + "(%s)" % NOTHING + OFF)
 
 
 def readme(path, width):
