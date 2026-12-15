@@ -3,10 +3,15 @@
 # Where your projects live. hq lists every git repo under it.
 HQ_CODE=~/code
 
+# Where sessions that aren't about one project start (default: HQ_CODE), and what
+# they are called. The name is what you type to find them.
+#HQ_HOME=~
+#HQ_HOME_NAME=home
+
 # More folders to search for git repos, separated by colons (default: HQ_CODE).
 #HQ_ROOTS=~/code:~/work
 
-# Folders that always stay at the top of the project list (default: HQ_CODE).
+# Folders that always stay at the top of the project list (default: HQ_HOME).
 #HQ_PINNED=~/code:~/dotfiles
 
 # Folder names to skip when looking for repos.
@@ -18,6 +23,10 @@ HQ_CODE=~/code
 # Where `hq promote` can put a new project, relative to HQ_CODE. With more than
 # one, it asks.
 #HQ_PROMOTE=(. apps tools)
+
+# Extra text for the control pane's border while a session is open, as a tmux
+# format. For example the repo's git status, with https://github.com/arl/gitmux:
+#HQ_BORDER='#(gitmux #{q:pane_current_path})'
 
 # Desktop notifications when a background session starts waiting on you.
 #HQ_NOTIFY=off

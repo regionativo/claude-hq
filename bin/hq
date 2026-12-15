@@ -63,7 +63,7 @@ account() {
 }
 
 HQ_CODE="$HOME/code"
-HQ_ROOTS="" HQ_PINNED="" HQ_SCRATCH="" HQ_NOTES="" HQ_NOTIFY=on
+HQ_HOME="" HQ_HOME_NAME=home HQ_ROOTS="" HQ_PINNED="" HQ_SCRATCH="" HQ_NOTES="" HQ_NOTIFY=on HQ_BORDER=""
 HQ_PROMOTE=(".")
 HQ_IGNORE="node_modules archive"
 HQ_CONFIG=${HQ_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/hq/config}
@@ -71,6 +71,7 @@ HQ_CONFIG=${HQ_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/hq/config}
 if [[ -f $HQ_CONFIG ]]; then source "$HQ_CONFIG" || die "could not read $HQ_CONFIG"; fi
 (( ${#ACCT_NAMES[@]} )) || account claude "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 HQ_CODE=${HQ_CODE%/}
+HQ_HOME=${HQ_HOME:-$HQ_CODE}; HQ_HOME=${HQ_HOME%/}
 ACCT_FOLDERS[0]=$HQ_CODE
 HQ_SCRATCH=${HQ_SCRATCH:-$HQ_CODE/scratch}; HQ_SCRATCH=${HQ_SCRATCH%/}
 HQ_ROOTS=${HQ_ROOTS:-$HQ_CODE}
@@ -104,7 +105,7 @@ is_scratch() { local a; for a in "${ACCT_NAMES[@]}"; do case $1 in "$(scratch_di
 # What hqlib.py needs to know: one line per account.
 HQ_ACCOUNTS=$(for a in "${ACCT_NAMES[@]}"; do
   printf '%s\t%s\t%s\t%s\t%s\n' "$a" "$(config_dir "$a")" "$(acct_color "$a")" "$(scratch_dir "$a")" "$(acct_base "$a")"; done)
-export HQ_ACCOUNTS HQ_CODE HQ_ROOTS HQ_PINNED HQ_NOTES HQ_NOTIFY HQ_IGNORE HQ_CACHE HQ_STATE CLAUDE_BIN HQ_SESSION="$SESSION"
+export HQ_ACCOUNTS HQ_CODE HQ_HOME HQ_HOME_NAME HQ_ROOTS HQ_PINNED HQ_NOTES HQ_NOTIFY HQ_IGNORE HQ_CACHE HQ_STATE CLAUDE_BIN HQ_SESSION="$SESSION"
 
 lib() { "$PYTHON" -I "$LIB" "$@"; }
 
@@ -156,7 +157,7 @@ tag_control() {
   tmux has-session -t "=$SESSION" 2>/dev/null || return 0
   tmux set-option -w -t "$CONTROL" pane-border-status top
   tmux set-option -w -t "$CONTROL" pane-border-format \
-    "#{E:@hq_label}#{?#{@hq_sid}, #[fg=$MUTED]#{s|^$HOME|~|:pane_current_path} ,}"
+    "#{E:@hq_label}#{?#{@hq_sid},${HQ_BORDER:+ $HQ_BORDER} #[fg=$MUTED]#{s|^$HOME|~|:pane_current_path} ,}"
   for o in window-status-format window-status-current-format; do
     f=$(tmux show-options -gv "$o")
     [[ $f == *'#W'* ]] && tmux set-option -w -t "$CONTROL" "$o" "${f/'#W'/#W$badge}"
@@ -167,7 +168,7 @@ build() {
   need tmux fzf "$PYTHON"
   # Let a tmux-resurrect restore finish first, or its windows get duplicated.
   while pgrep -qf 'tmux-resurrect/scripts/restore.sh' 2>/dev/null; do sleep 0.2; done
-  local dir=$HQ_CODE; [[ -d $dir ]] || dir=$HOME
+  local dir=$HQ_HOME; [[ -d $dir ]] || dir=$HOME
   if ! tmux has-session -t "=$SESSION" 2>/dev/null; then
     tmux new-session -d -s "$SESSION" -n control -c "$dir"
     tmux new-window -d -t "=$SESSION:" -n shell -c "$dir"
@@ -218,6 +219,7 @@ START_ID="" START_NAME="" START_OUT=""
 start_bg() {
   local args=()
   START_NAME=$(basename "$2")
+  [[ $2 == "$HQ_HOME" ]] && START_NAME=$HQ_HOME_NAME
   if is_scratch "$2"; then  # drop the date its folder starts with
     START_NAME=$(sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}-//' <<<"$START_NAME")
     [[ $START_NAME =~ ^[0-9]+$ ]] && START_NAME="scratch-$START_NAME"
@@ -582,6 +584,7 @@ doctor() {
   v=$("$CLAUDE_BIN" --version 2>/dev/null); [[ -n $v ]] && check ok "$v" || check no "Claude Code ($CLAUDE_BIN)"
   [[ -f $HQ_CONFIG ]] && echo "Config: $(tilde "$HQ_CONFIG")" || echo "Config: defaults ($(tilde "$HQ_CONFIG") does not exist)"
   [[ -d $HQ_CODE ]] && check ok "projects in $(tilde "$HQ_CODE")" || check no "HQ_CODE is not a folder: $(tilde "$HQ_CODE")"
+  [[ -d $HQ_HOME ]] || check no "HQ_HOME is not a folder: $(tilde "$HQ_HOME")"
   for a in "${ACCT_NAMES[@]}"; do
     [[ -d $(config_dir "$a") ]] && check ok "account $a: $(tilde "$(config_dir "$a")")" || check no "account $a: no such folder $(config_dir "$a")"
     claude_as "$a" agents --json >/dev/null 2>&1 && check ok "  background sessions work" || check no "  \`claude agents --json\` failed"

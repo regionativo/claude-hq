@@ -18,9 +18,14 @@ fi
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "Add ~/.local/bin to your PATH to run it as hq." ;; esac
 
 if [[ ! -e $config ]]; then
-  mkdir -p "$(dirname "$config")" && cp "$root/config.example" "$config" && echo "Wrote $config"
+  read -rp "Where do your projects live? [~/code] " code
+  code=${code:-~/code}; code=${code/#\~/$HOME}; code=${code%/}
+  [[ -d $code ]] || echo "($code doesn't exist yet; change HQ_CODE in $config if that's not right.)"
+  case $code in "$HOME"/*) shown="\$HOME/$(printf %q "${code#"$HOME"/}")" ;; *) shown=$(printf %q "$code") ;; esac
+  mkdir -p "$(dirname "$config")" &&
+    while IFS= read -r l; do [[ $l == HQ_CODE=* ]] && l="HQ_CODE=$shown"; printf '%s\n' "$l"; done < "$root/config.example" > "$config" &&
+    echo "Wrote $config"
 fi
-echo "Projects are looked for in ~/code unless you change HQ_CODE there."
 
 line="run-shell '$root/hq.tmux'"
 conf="$HOME/.tmux.conf"; [[ -e $conf ]] || conf="${XDG_CONFIG_HOME:-$HOME/.config}/tmux/tmux.conf"; [[ -e $conf ]] || conf="$HOME/.tmux.conf"

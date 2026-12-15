@@ -14,13 +14,15 @@ plain() { sed $'s/\033\\[[0-9;]*m//g'; }
 ok() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; }
 until_ok() { for _ in $(seq 1 50); do eval "$1" && return 0; sleep 0.2; done; return 1; }
 
-mkdir -p "$HOME/.config/hq" "$HOME/.claude" "$HOME/.claude-work" "$HOME/code/apps/zebra" "$HOME/code/work/acme" "$HOME/code/node_modules/nope" "$HOME/code/scratch"
+mkdir -p "$HOME/.config/hq" "$HOME/.claude" "$HOME/.claude-work" "$HOME/code/apps/zebra" "$HOME/code/work/acme" "$HOME/code/node_modules/nope" "$HOME/code/scratch" "$HOME/desk"
 for d in apps/zebra work/acme node_modules/nope; do git -C "$HOME/code/$d" init -q; done
 cat > "$HOME/.config/hq/config" <<C
 account me ~/.claude "#7daea3"
 account work ~/.claude-work "#d8a657" ~/code/work
 HQ_PROMOTE=(apps)
 HQ_NOTIFY=off
+HQ_HOME=~/desk
+HQ_HOME_NAME=lobby
 HQ_NOTES=~/notes.json
 C
 echo '{"~/code/apps/zebra": {"status": "active", "description": "Stripes."}}' > "$HOME/notes.json"
@@ -31,6 +33,7 @@ ok "a folder picks its account"          '[[ $("$hq" account ~/code/work/acme) =
 # the list
 "$hq" _refresh x | plain > "$HOME/list"
 ok "repos are listed on their account"   'grep -q "^new	me	$HOME/code/apps/zebra	.*Stripes" "$HOME/list" && grep -q "^new	work	$HOME/code/work/acme	" "$HOME/list"'
+ok "the home folder is findable by name"  'grep -q "^new	me	$HOME/desk	.*lobby" "$HOME/list"'
 ok "ignored folders are not"             '! grep -q nope "$HOME/list"'
 
 # sessions need a tmux server; run hq inside it
@@ -42,6 +45,10 @@ read -r id sid < <("$hq" badge; python3 -c 'import json,sys; r=json.load(open(sy
 ok "a scratchpad gets a folder and a session" '[[ -d $dir && -n $id ]]'
 ok "it opens in the control pane"        'until_ok "t capture-pane -p -t hq:control | grep -qE \"attached $id|claude ›\""'
 # The fake session ends at once; let hq finish marking it as seen.
+until_ok "t capture-pane -p -t hq:control | grep -q 'claude ›'"; sleep 1
+
+"$hq" new ~/desk >/dev/null 2>&1
+ok "its sessions get that name"          'grep -q "\"name\": \"lobby\"" ~/.claude/fake-agents.json'
 until_ok "t capture-pane -p -t hq:control | grep -q 'claude ›'"; sleep 1
 
 # hooks

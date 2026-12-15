@@ -9,7 +9,7 @@ One screen lists every Claude session you have running and every project you cou
 ## What it does
 
 - **Scratchpads you can promote.** `ctrl-p` starts a session in a fresh folder, no questions asked. If the idea turns into something real, `ctrl-o` moves it into your projects, makes it a git repo, and carries on with the *same conversation*.
-- **Projects and sessions in one list.** Waiting sessions come first, then everything under `~/code`, most recently touched first. The preview shows the last exchange, or the project's README and recent commits.
+- **Projects and sessions in one list.** Waiting sessions come first, then every git repo in your projects folder, most recently touched first. The preview shows the last exchange, or the project's README and recent commits.
 - **See who is waiting on you.** Sessions that need you appear by name in the tmux status bar. Click a name to answer it in a popup, or press a key to open whichever has waited longest.
 - **Search every past conversation.** `ctrl-s` looks through everything you and Claude said, in any project, and reopens the one you pick.
 - **More than one Claude account.** Give each account a folder, and work projects can never start on your personal login.
@@ -26,7 +26,7 @@ git clone https://github.com/regionativo/claude-hq ~/.local/share/claude-hq
 ~/.local/share/claude-hq/install.sh
 ```
 
-The installer links `hq` into `~/.local/bin` and writes `~/.config/hq/config`. It asks before adding a line to your tmux config, and before adding hooks to Claude Code's settings. Then run `hq`. If something looks off, `hq doctor` checks everything.
+The installer links `hq` into `~/.local/bin` and writes `~/.config/hq/config`. It asks where your projects live, and before adding a line to your tmux config, and before adding hooks to Claude Code's settings. Then run `hq`. If something looks off, `hq doctor` checks everything.
 
 With [tpm](https://github.com/tmux-plugins/tpm), `set -g @plugin 'regionativo/claude-hq'` loads the tmux keys; run the installer from `~/.tmux/plugins/claude-hq` for the rest.
 
@@ -66,7 +66,7 @@ hq works in any terminal that runs tmux. Ghostty also tells tmux when its window
 
 ## Configure
 
-Everything is optional. [`config.example`](config.example) covers where your projects live, promote destinations, accounts, notifications, and project notes.
+Everything is optional. [`config.example`](config.example) covers where your projects live, where general sessions start and what they're called, git status in the pane border, promote destinations, accounts, notifications, and project notes.
 
 Two accounts look like this:
 

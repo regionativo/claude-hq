@@ -25,6 +25,7 @@ import concurrent.futures, fcntl, glob, json, os, re, shlex, subprocess, sys, te
 HOME = os.path.expanduser("~")
 ENV = os.environ.get
 CODE = ENV("HQ_CODE") or HOME + "/code"
+BASE, BASE_NAME = ENV("HQ_HOME") or CODE, ENV("HQ_HOME_NAME") or "home"   # where general sessions start
 CACHE = ENV("HQ_CACHE") or HOME + "/.cache/hq"
 STATE = ENV("HQ_STATE") or HOME + "/.local/state/hq"
 CLAUDE = ENV("CLAUDE_BIN") or "claude"
@@ -432,7 +433,7 @@ def cmd_search(query):
         acct, sid = conv["acct"], os.path.basename(path)[:-6]
         run = live.get((acct, sid))
         action = "attach" if run else "open" if (acct, sid) in elsewhere else "resume" if exists else "gone"
-        name = os.path.basename(folder)
+        name = BASE_NAME if folder == BASE else os.path.basename(folder)
         mark = GLYPH.get(run.get("state"), " ") if run else fg(ORANGE) + "▸" + OFF if action == "open" else \
             FAINT + "×" + OFF if action == "gone" else " "
         if found:
@@ -769,7 +770,7 @@ def cmd_list():
             return
         projects.append((pinned, touched(real), path, note))
 
-    for p in paths(ENV("HQ_PINNED")) or [CODE]:
+    for p in paths(ENV("HQ_PINNED")) or [BASE]:
         add(p, True)
     for root in paths(ENV("HQ_ROOTS")) or [CODE]:
         for p in repos(root):
@@ -784,7 +785,9 @@ def cmd_list():
         status = note.get("status", "")
         dot = fg(STATUS_DOT[status]) + "•" + OFF if status in STATUS_DOT else FAINT + "◦" + OFF
         extra = ""
-        if path == CODE:
+        if path == BASE:   # its name is on the row, so searching for it finds it
+            dirs, name, extra = "", BASE_NAME, "  " + DIM + short(BASE) + OFF
+        elif path == CODE:
             dirs, name = "", short(CODE)
         elif not path.startswith(CODE + "/"):
             dirs, name = os.path.dirname(short(path)) + "/", os.path.basename(path)
