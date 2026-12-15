@@ -775,8 +775,10 @@ def cmd_list():
     for root in paths(ENV("HQ_ROOTS")) or [CODE]:
         for p in repos(root):
             add(p)
+    ignored = set((ENV("HQ_IGNORE") or "").split())
     for real in notes:
-        add(real)
+        if not ignored & set(real.split("/")):
+            add(real)
 
     hidden = 0
     projects.sort(key=lambda t: (not t[0], -t[1]))

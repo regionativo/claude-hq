@@ -25,7 +25,7 @@ HQ_HOME=~/desk
 HQ_HOME_NAME=lobby
 HQ_NOTES=~/notes.json
 C
-echo '{"~/code/apps/zebra": {"status": "active", "description": "Stripes."}}' > "$HOME/notes.json"
+echo '{"~/code/apps/zebra": {"status": "active", "description": "Stripes."}, "~/code/node_modules/nope": {"status": "active"}}' > "$HOME/notes.json"
 
 # accounts
 ok "a folder picks its account"          '[[ $("$hq" account ~/code/work/acme) == work && $("$hq" account ~/code/workshop) == me ]]'
