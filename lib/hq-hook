@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Claude Code hook: notes whether a session is waiting on you, then refreshes
+# the badge in tmux. Runs on every tool call, so it must be quick, and it must
+# never get in Claude's way: whatever happens, it exits 0 and prints nothing.
+input=$(cat)
+[[ $input =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([0-9a-fA-F-]+)\" ]] || exit 0
+sid=${BASH_REMATCH[1]}
+[[ $input =~ \"hook_event_name\"[[:space:]]*:[[:space:]]*\"([A-Za-z]+)\" ]] || exit 0
+event=${BASH_REMATCH[1]}
+dir=${HQ_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/hq}
+case $event in
+  UserPromptSubmit|PostToolUse) now=working ;;
+  Stop) now=waiting ;;
+  Notification)
+    if [[ $input == *'"permission_prompt"'* || $input == *'needs your permission'* ]]; then now=permission; else now=waiting; fi ;;
+  SessionEnd) now="" ;;
+  *) exit 0 ;;
+esac
+was=$(cat "$dir/$sid" 2>/dev/null)
+# Claude repeats "waiting" after a minute idle: keep the time it first did.
+[[ $now == "$was" ]] && exit 0
+if [[ -n $now ]]; then
+  (umask 077; mkdir -p "$dir" && printf '%s\n' "$now" > "$dir/$sid") 2>/dev/null
+else
+  rm -f "$dir/$sid" "$dir/$sid.seen" "$dir/$sid.told"
+fi
+# Only a change to or from "waiting" moves the badge.
+[[ -z $was && $now == working ]] && exit 0
+hq="$(dirname "$(dirname "${BASH_SOURCE[0]}")")/bin/hq"
+("$hq" badge </dev/null >/dev/null 2>&1 &)
+exit 0

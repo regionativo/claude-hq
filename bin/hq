@@ -1,0 +1,631 @@
+#!/usr/bin/env bash
+# ============================================================================
+# hq: a project-first control center for Claude Code, in tmux
+#
+#   hq                   open the hq tmux session (built if needed)
+#   hq pick              the picker as a popup over whatever you are doing
+#   hq new [DIR]         start a background session in DIR (default: here)
+#   hq scratch [NAME]    start a scratchpad: a session in a new folder of its own
+#   hq promote [DIR]     turn a scratchpad into a project: move it, git init,
+#                        and carry on with the same conversation there
+#   hq scratch --clean   pick scratchpads untouched for 30+ days to trash
+#   hq search [WORDS]    search what was said in past conversations; reopen one
+#   hq next              open the session that has waited on you the longest
+#   hq stop ACCOUNT ID   stop a background session (its conversation is kept)
+#   hq hooks install     add the Claude Code hooks behind the waiting badges
+#   hq hooks remove      take them out again
+#   hq doctor            check dependencies, accounts and hooks
+#
+# In the picker:
+#   enter    open the session / start one     ctrl-s  search past conversations
+#   ctrl-p   new scratchpad, named after      ctrl-o  promote a scratchpad
+#            what you typed                   ctrl-t  start on the next account
+#   alt-enter  open the session in a popup    ctrl-x  stop a session
+#   ctrl-a   show every project               ctrl-d  clear a finished one
+#   ctrl-r   refresh
+# Type a folder path that isn't listed and press enter to start a session there.
+# Inside a session, ctrl-z leaves it running and brings the picker back.
+#
+# Config: ~/.config/hq/config (see config.example).
+# ============================================================================
+set -uo pipefail
+
+HQ_VERSION=0.1.0
+
+# The real path of this script, through any symlinks.
+self=$0
+while [[ -L $self ]]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+SELF="$(cd "$(dirname "$self")" && pwd)/hq"
+LIB="$(dirname "$(dirname "$SELF")")/lib/hqlib.py"
+
+# tmux popups and Claude's hooks can run with a bare PATH.
+PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+
+die() { printf 'hq: %s\n' "$*" >&2; exit 1; }
+tilde() { case $1 in "$HOME"|"$HOME"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf %s "$1" ;; esac; }
+
+# --- config -----------------------------------------------------------------
+
+ACCT_NAMES=() ACCT_DIRS=() ACCT_COLORS=() ACCT_FOLDERS=()
+COLORS=("#e78a4e" "#7daea3" "#d8a657" "#d3869b")
+
+# account NAME CLAUDE_CONFIG_DIR [COLOR] [FOLDER]: used by the config file. The
+# first account is the default; any other takes the projects under its FOLDER.
+account() {
+  local n=${#ACCT_NAMES[@]} folder=${4:-}
+  [[ ${1:-} =~ ^[A-Za-z0-9_-]+$ ]] || die "config: account names are letters, digits, - and _ (got '${1:-}')"
+  [[ -n ${2:-} ]] || die "config: account $1 needs its Claude config folder"
+  (( n > 0 )) && [[ -z $folder ]] && die "config: account $1 needs a folder: account $1 ${2} '#7daea3' ~/code/$1"
+  ACCT_NAMES+=("$1") ACCT_DIRS+=("${2%/}") ACCT_COLORS+=("${3:-${COLORS[n % 4]}}") ACCT_FOLDERS+=("${folder%/}")
+}
+
+HQ_CODE="$HOME/code"
+HQ_ROOTS="" HQ_PINNED="" HQ_SCRATCH="" HQ_NOTES="" HQ_NOTIFY=on
+HQ_PROMOTE=(".")
+HQ_IGNORE="node_modules archive"
+HQ_CONFIG=${HQ_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/hq/config}
+# shellcheck disable=SC1090
+if [[ -f $HQ_CONFIG ]]; then source "$HQ_CONFIG" || die "could not read $HQ_CONFIG"; fi
+(( ${#ACCT_NAMES[@]} )) || account claude "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+HQ_CODE=${HQ_CODE%/}
+ACCT_FOLDERS[0]=$HQ_CODE
+HQ_SCRATCH=${HQ_SCRATCH:-$HQ_CODE/scratch}; HQ_SCRATCH=${HQ_SCRATCH%/}
+HQ_ROOTS=${HQ_ROOTS:-$HQ_CODE}
+HQ_CACHE=${HQ_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/hq}
+HQ_STATE=${HQ_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/hq}
+CLAUDE_BIN=${CLAUDE_BIN:-$(command -v claude || echo "$HOME/.local/bin/claude")}
+PYTHON=${HQ_PYTHON:-python3}
+CACHE=$HQ_CACHE
+SESSION=${HQ_SESSION:-hq}
+CONTROL="=$SESSION:control"
+MAIN="$CONTROL.{top-left}"
+MUTED="#928374" ACCENT="#e78a4e" LINE="#504945"
+
+acct_index() { local i; for i in "${!ACCT_NAMES[@]}"; do [[ ${ACCT_NAMES[i]} == "$1" ]] && { echo "$i"; return; }; done; die "no such account: $1"; }
+acct_color() { echo "${ACCT_COLORS[$(acct_index "$1")]}"; }
+config_dir() { echo "${ACCT_DIRS[$(acct_index "$1")]}"; }
+acct_base() { echo "${ACCT_FOLDERS[$(acct_index "$1")]}"; }
+scratch_dir() { if [[ $1 == "${ACCT_NAMES[0]}" ]]; then echo "$HQ_SCRATCH"; else echo "$(acct_base "$1")/scratch"; fi; }
+next_acct() { echo "${ACCT_NAMES[$(( ($(acct_index "$1") + 1) % ${#ACCT_NAMES[@]} ))]}"; }
+
+account_for() {  # account_for DIR -> the account whose folder holds it (deepest wins)
+  local i best=0 len=0
+  for i in "${!ACCT_NAMES[@]}"; do
+    (( i )) || continue
+    case "${1%/}/" in "${ACCT_FOLDERS[i]}"/*) (( ${#ACCT_FOLDERS[i]} > len )) && best=$i len=${#ACCT_FOLDERS[i]} ;; esac
+  done
+  echo "${ACCT_NAMES[best]}"
+}
+is_scratch() { local a; for a in "${ACCT_NAMES[@]}"; do case $1 in "$(scratch_dir "$a")"/?*) return 0 ;; esac; done; return 1; }
+
+# What hqlib.py needs to know: one line per account.
+HQ_ACCOUNTS=$(for a in "${ACCT_NAMES[@]}"; do
+  printf '%s\t%s\t%s\t%s\t%s\n' "$a" "$(config_dir "$a")" "$(acct_color "$a")" "$(scratch_dir "$a")" "$(acct_base "$a")"; done)
+export HQ_ACCOUNTS HQ_CODE HQ_ROOTS HQ_PINNED HQ_NOTES HQ_NOTIFY HQ_IGNORE HQ_CACHE HQ_STATE CLAUDE_BIN HQ_SESSION="$SESSION"
+
+lib() { "$PYTHON" -I "$LIB" "$@"; }
+
+claude_as() {  # claude_as ACCOUNT ARGS...
+  local dir; dir=$(config_dir "$1"); shift
+  # ~/.claude is the default: naming it makes Claude look for a different login.
+  if [[ $dir == "$HOME/.claude" ]]; then env -u CLAUDE_CONFIG_DIR "$CLAUDE_BIN" "$@"
+  else CLAUDE_CONFIG_DIR=$dir "$CLAUDE_BIN" "$@"; fi
+}
+
+need() {
+  local c
+  for c in "$@"; do command -v "$c" >/dev/null || die "$c is not installed (hq doctor checks everything)"; done
+}
+pause() { printf '%s Press Enter. ' "$*"; read -r _; }
+
+# --- tmux session -----------------------------------------------------------
+
+pane_is_hq() {  # the pane's shell is running `hq home`
+  local pid
+  pid=$(tmux display-message -p -t "$1" '#{pane_pid}' 2>/dev/null) || return 1
+  pgrep -P "$pid" -f "hq home" >/dev/null 2>&1
+}
+
+start_in_pane() {  # start_in_pane DIR ARGS...: run hq ARGS in the control pane, then leave a shell there
+  local dir=$1; shift
+  [[ -d $dir ]] || dir=$HOME
+  # shellcheck disable=SC2016  # expanded by the inner sh, which outlives a ctrl-c
+  tmux respawn-pane -k -t "$MAIN" -c "$dir" sh -c 'trap : INT; "$@"; exec "${SHELL:-/bin/sh}"' sh "$SELF" "$@"
+  tmux select-pane -t "$MAIN" -T hq
+}
+
+# tmux-resurrect misreads its save file when a pane title is empty, and Claude
+# clears the title when it exits.
+keep_title() { if [[ -n ${TMUX_PANE:-} ]]; then tmux select-pane -t "$TMUX_PANE" -T hq; fi; }
+
+IDLE_LABEL="#[fg=$MUTED] hq #[default]"
+set_label() { if [[ -n ${TMUX_PANE:-} ]]; then tmux set-option -p -t "$TMUX_PANE" @hq_label "$1"; fi; }
+
+# The control pane's label, the waiting badge on its tab, and the waiting
+# sessions' names in the status bar. Themes reset these, so it can run again.
+tag_control() {
+  local f o badge='#{?#{@hq_count},#[bold] ●#{@hq_count}#[nobold],}'
+  f=$(tmux show-options -gv status-right)
+  if [[ $f != *@hq_waiting* ]]; then
+    tmux set-option -g status-right "#{E:@hq_waiting}$f"
+    tmux set-option -g status-right-length $(( $(tmux show-options -gv status-right-length) + 100 ))
+  fi
+  tmux has-session -t "=$SESSION" 2>/dev/null || return 0
+  tmux set-option -w -t "$CONTROL" pane-border-status top
+  tmux set-option -w -t "$CONTROL" pane-border-format \
+    "#{E:@hq_label}#{?#{@hq_sid}, #[fg=$MUTED]#{s|^$HOME|~|:pane_current_path} ,}"
+  for o in window-status-format window-status-current-format; do
+    f=$(tmux show-options -gv "$o")
+    [[ $f == *'#W'* ]] && tmux set-option -w -t "$CONTROL" "$o" "${f/'#W'/#W$badge}"
+  done
+}
+
+build() {
+  need tmux fzf "$PYTHON"
+  # Let a tmux-resurrect restore finish first, or its windows get duplicated.
+  while pgrep -qf 'tmux-resurrect/scripts/restore.sh' 2>/dev/null; do sleep 0.2; done
+  local dir=$HQ_CODE; [[ -d $dir ]] || dir=$HOME
+  if ! tmux has-session -t "=$SESSION" 2>/dev/null; then
+    tmux new-session -d -s "$SESSION" -n control -c "$dir"
+    tmux new-window -d -t "=$SESSION:" -n shell -c "$dir"
+  elif ! tmux list-windows -t "=$SESSION" -F '#W' | grep -qx control; then
+    tmux new-window -d -t "=$SESSION:" -n control -c "$dir"
+  fi
+  tmux set-option -w -t "$CONTROL" automatic-rename off
+  pane_is_hq "$MAIN" || start_in_pane "$dir" home
+  tag_control
+  tmux select-window -t "$CONTROL"
+}
+
+go_to_hq() { if [[ -n ${TMUX:-} ]]; then tmux switch-client -t "=$SESSION"; else tmux attach-session -t "=$SESSION"; fi; }
+
+# Run `hq ARGS` in the control pane and bring you there. Whatever session it
+# showed keeps running in the background.
+show_in_control() {  # show_in_control DIR ARGS...
+  build >/dev/null
+  start_in_pane "$@"
+  tmux select-window -t "$CONTROL"
+  [[ -n ${TMUX:-} && $(tmux display-message -p '#S') == "$SESSION" ]] || go_to_hq
+}
+
+# --- sessions ---------------------------------------------------------------
+
+attach() {  # attach ACCOUNT ID [NAME]: in this pane, until you leave it
+  local acct=$1 id=$2 name=${3:-$2} t0=$SECONDS rc tag=""
+  (( ${#ACCT_NAMES[@]} > 1 )) && tag=" · $acct"
+  if [[ -n ${TMUX_PANE:-} ]]; then
+    tmux set-option -p -t "$TMUX_PANE" @hq_sid "$id"
+    set_label "#[fg=#171512,bg=$(acct_color "$acct"),bold] ${name//#/##}$tag #[default]"
+  fi
+  lib seen "$id" &
+  claude_as "$acct" attach "$id"; rc=$?
+  if [[ -n ${TMUX_PANE:-} ]]; then
+    tmux set-option -p -t "$TMUX_PANE" -u @hq_sid
+    set_label "$IDLE_LABEL"
+  fi
+  lib seen "$id" &
+  keep_title
+  if (( rc != 0 && SECONDS - t0 < 3 )); then printf '\n'; pause "hq: could not open $name ($id)."; fi
+}
+
+# start_bg ACCOUNT DIR [RESUME_ID]: start a background session, or bring a saved
+# conversation back as one. Sets START_ID (empty on failure), START_NAME and
+# START_OUT, so call it directly rather than in $(...).
+START_ID="" START_NAME="" START_OUT=""
+start_bg() {
+  local args=()
+  START_NAME=$(basename "$2")
+  if is_scratch "$2"; then  # drop the date its folder starts with
+    START_NAME=$(sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}-//' <<<"$START_NAME")
+    [[ $START_NAME =~ ^[0-9]+$ ]] && START_NAME="scratch-$START_NAME"
+  fi
+  args=(--bg -n "$START_NAME")
+  [[ -n ${3:-} ]] && args+=(--resume "$3")
+  START_OUT=$(cd "$2" && claude_as "$1" "${args[@]}" </dev/null 2>&1)
+  START_ID=$(sed -n 's/^backgrounded · \([0-9a-f]*\).*/\1/p' <<<"$START_OUT")
+}
+
+# MODE is "here" (this is the control pane: run in place) or "remote" (a popup
+# or another shell: hand the work to the control pane).
+open_session() {  # open_session MODE ACCOUNT ID NAME DIR
+  if [[ $1 == here ]]; then
+    cd "$5" 2>/dev/null || cd "$HOME" || return
+    attach "$2" "$3" "$4"
+  else
+    show_in_control "$5" home attach "$2" "$3" "$4"
+  fi
+}
+
+start_session() {  # start_session MODE ACCOUNT DIR [RESUME_ID]
+  local mode=$1 acct=$2 dir=$3 sid=${4:-}
+  printf '\nStarting a session in %s…\n' "$(tilde "$dir")"
+  start_bg "$acct" "$dir" "$sid"
+  if [[ -n $START_ID ]]; then
+    open_session "$mode" "$acct" "$START_ID" "$START_NAME" "$dir"
+  elif [[ $START_OUT == *"not trusted"* ]]; then
+    # A background session can't show the trust prompt: ask in an ordinary one.
+    if [[ $mode == here ]]; then cd "$dir" && trust "$acct" "$sid"
+    else show_in_control "$dir" home trust "$acct" "$sid"; fi
+  else
+    pause "hq: could not start a session in $(tilde "$dir"):
+$START_OUT
+"
+    return 1
+  fi
+}
+
+# In the control pane, in the folder: an ordinary session shows the trust
+# prompt; once you accept it and leave, the background session starts.
+trust() {  # trust ACCOUNT [RESUME_ID]
+  local acct=$1 dir=$PWD
+  keep_title
+  printf '\nClaude needs you to trust %s first.\n' "$(tilde "$dir")"
+  printf 'Accept the prompt, then type /exit. The session starts right after.\n\n'
+  claude_as "$acct"
+  start_bg "$acct" "$dir" "${2:-}"
+  if [[ -z $START_ID ]]; then
+    pause "hq: still could not start a background session:
+$START_OUT
+"
+    return 1
+  fi
+  attach "$acct" "$START_ID" "$START_NAME"
+}
+
+new_session() {  # hq new [DIR]
+  local dir
+  dir=$(cd "${1%/}/" 2>/dev/null && pwd) || die "no such folder: $1"
+  start_session remote "$(account_for "$dir")" "$dir"
+}
+
+stop_session() {  # stop_session ACCOUNT ID
+  [[ $2 =~ ^[0-9a-f]+$ ]] || return 0   # not a session row
+  claude_as "$1" stop "$2" >/dev/null 2>&1
+  lib badge &
+}
+remove_session() {  # remove_session ACCOUNT ID: drop a finished one from the list
+  [[ $2 =~ ^[0-9a-f]+$ ]] || return 0
+  local out
+  out=$(claude_as "$1" rm "$2" 2>&1) || tmux display-message "hq: ${out%%$'\n'*}"
+  lib badge &
+}
+
+# --- scratchpads ------------------------------------------------------------
+
+# Claude files a folder's conversations and memory under projects/<slug>: the
+# path with everything but letters and digits turned into "-".
+slug() { printf %s "$1" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g'; }
+clean_name() { printf %s "$1" | LC_ALL=C tr -cs 'A-Za-z0-9._-' '-' | sed 's/^[-.]*//; s/-*$//'; }
+
+new_scratch() {  # new_scratch MODE ACCOUNT [NAME | --ask]: a session in a new scratch folder
+  local mode=$1 acct=$2 name=${3:-} base dir
+  base=$(scratch_dir "$acct")
+  if [[ $name == --ask ]]; then
+    read -rep "Scratchpad name (Enter skips, ctrl-c cancels) › " name || return 0
+  fi
+  name=$(clean_name "$name")
+  dir="$base/$(date +%F)-${name:-$(date +%H%M)}"
+  [[ -e $dir ]] && dir="$dir-$(date +%H%M%S)"
+  mkdir -p "$dir" || return 1
+  start_session "$mode" "$acct" "$dir"
+}
+
+# promote MODE DIR: a scratchpad becomes a project on the same account. Moves the
+# folder along with Claude's conversations and memory for it, resumes the latest
+# conversation there, and makes it a git repo.
+promote() {
+  local mode=$1 src=${2%/} acct base def name parent dest old new sid line p
+  is_scratch "$src" || { pause "hq: $(tilde "$src") is not a scratchpad."; return 1; }
+  [[ -d $src ]] || { pause "hq: no such folder: $src."; return 1; }
+  acct=$(account_for "$src")
+  base=$(basename "$src")
+  def=$(sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]{4,6})?-?//' <<<"$base")
+
+  printf '\nPromote %s to a project.\n' "$(tilde "$src")"
+  read -rep "Project name${def:+ [$def]} › " name || return 0
+  name=$(clean_name "${name:-$def}")
+  [[ -n $name ]] || { pause "hq: a project needs a name."; return 1; }
+  parent=$(acct_base "$acct")
+  if [[ $acct == "${ACCT_NAMES[0]}" ]]; then
+    p=${HQ_PROMOTE[0]}
+    if (( ${#HQ_PROMOTE[@]} > 1 )); then
+      p=$(printf '%s\n' "${HQ_PROMOTE[@]}" |
+        fzf --height=10 --layout=reverse --no-info --prompt "Put $name in $(tilde "$parent")/") || return 0
+    fi
+    [[ $p == . ]] || parent="$parent/$p"
+  fi
+  dest="$parent/$name"
+  [[ -e $dest ]] && { pause "hq: $(tilde "$dest") already exists."; return 1; }
+
+  # Take its sessions off Claude's list, stopped ones too: resuming one Claude
+  # still lists would start a copy. Their conversations are kept.
+  while read -r line; do
+    [[ -n $line ]] || continue
+    claude_as "$acct" stop "$line" >/dev/null 2>&1
+    claude_as "$acct" rm "$line" >/dev/null 2>&1
+  done < <(lib ids "$acct" "$src")
+
+  mkdir -p "$parent" && mv "$src" "$dest" || { pause "hq: could not move it."; return 1; }
+  old="$(config_dir "$acct")/projects/$(slug "$src")"
+  new="$(config_dir "$acct")/projects/$(slug "$dest")"
+  if [[ -d $old ]]; then
+    mkdir -p "$new"
+    for line in "$old"/* "$old"/.[!.]*; do
+      [[ -e $line ]] && mv -n "$line" "$new/"
+    done
+    rmdir "$old" 2>/dev/null
+  fi
+  [[ -n $HQ_NOTES ]] && lib note "$dest" "Promoted from scratchpad $base on $(date +%F)."
+
+  # Resume BEFORE git init: Claude wants every new git repo trusted on its own,
+  # but leaves a session that is already running alone.
+  sid=$(lib latest "$acct" "$dest")
+  start_bg "$acct" "$dest" "$sid"
+  [[ -e $dest/.git ]] || git -C "$dest" init -q
+  if [[ -n $START_ID ]]; then
+    open_session "$mode" "$acct" "$START_ID" "$START_NAME" "$dest"
+  else
+    start_session "$mode" "$acct" "$dest" "$sid"
+  fi
+}
+
+trash_it() {
+  if command -v trash >/dev/null; then trash "$1"
+  elif command -v gio >/dev/null; then gio trash "$1"
+  elif command -v trash-put >/dev/null; then trash-put "$1"
+  else echo "hq: no trash command found, so nothing was deleted: $1" >&2; return 1; fi
+}
+scratch_clean() {  # scratchpads with nothing changed in 30+ days: pick which to trash
+  local rows picked line
+  rows=$(lib stale 30)
+  [[ -n $rows ]] || { echo "No scratchpads untouched for 30+ days."; return 0; }
+  picked=$(fzf --multi --delimiter=$'\t' --with-nth=1 --layout=reverse --height=60% \
+    --header 'tab marks, enter moves the marked ones to the Trash, esc cancels' <<<"$rows") || return 0
+  cut -f2 <<<"$picked" | while read -r line; do
+    is_scratch "$line" && trash_it "$line" && echo "Trashed $(tilde "$line")"
+  done
+}
+
+# --- popups -----------------------------------------------------------------
+
+popup_session() {  # popup_session TTY ACCOUNT ID NAME: over the current window
+  local tty=$1 acct=$2 id=$3 name=$4
+  lib seen "$id" &
+  tmux display-popup ${tty:+-c "$tty"} -E -w 90% -h 85% -b rounded -S "fg=$(acct_color "$acct")" \
+    -T " ${name//#/##} · ctrl-z closes " "$(printf '%q ' "$SELF" _peek "$acct" "$id")"
+  lib seen "$id"
+}
+
+next_waiting() {  # next_waiting TTY [ID]: the one that has waited longest, or that one
+  local tty=${1:-} want=${2:-} acct id name
+  IFS=$'\t' read -r acct id name < <(lib waiting "$want")
+  if [[ -n ${id:-} ]]; then popup_session "$tty" "$acct" "$id" "$name"
+  else tmux display-message ${tty:+-c "$tty"} "hq: nothing is waiting on you"; fi
+}
+
+send_text() {  # send_text TTY DIR (stdin: the text): from tmux copy mode
+  mkdir -p "$CACHE"
+  (umask 077; cat > "$CACHE/send.txt")
+  [[ -s $CACHE/send.txt ]] || return 0
+  tmux display-popup ${1:+-c "$1"} -E -w 80 -h 20 -b rounded -T " send to Claude " \
+    "$(printf '%q ' "$SELF" _send_pick "${2:-$HOME}")"
+}
+send_pick() {  # send_pick SRC_DIR: choose a session, open it, paste the text unsent
+  local src=$1 n sel action acct target cwd name
+  n=$(wc -l < "$CACHE/send.txt" | tr -d ' ')
+  lib list >/dev/null
+  sel=$( { printf 'new\t%s\t-\t+ new scratchpad\t-\t-\t\n' "${ACCT_NAMES[0]}"; grep '^attach' "$CACHE/all"; } |
+    fzf --ansi --delimiter=$'\t' --with-nth=4 --no-sort --layout=reverse --exact --info hidden --prompt 'send to › ' \
+        --header "$n line(s) from $(tilde "$src"), pasted into the prompt for you to add to") || return 0
+  IFS=$'\t' read -r action acct target _ cwd name _ <<<"$sel"
+  if [[ $action == new ]]; then
+    new_scratch remote "$acct" "from-$(basename "$src")" >/dev/null || return 1
+    target=$START_ID
+  else
+    open_session remote "$acct" "$target" "$name" "$cwd"
+  fi
+  [[ -n $target ]] || return 0
+  for _ in $(seq 1 40); do  # up to ~10s for the session to show its prompt
+    if [[ $(tmux show-options -p -t "$MAIN" -qv @hq_sid) == "$target" ]] &&
+       tmux capture-pane -p -t "$MAIN" | grep -q '❯'; then
+      sleep 0.3
+      tmux load-buffer -b hq-send "$CACHE/send.txt" && tmux paste-buffer -p -d -b hq-send -t "$MAIN"
+      return 0
+    fi
+    sleep 0.25
+  done
+  tmux display-message "hq: the session did not open in time; the text is in $CACHE/send.txt"
+}
+
+# --- search -----------------------------------------------------------------
+
+FZF_LOOK=(--ansi --delimiter=$'\t' --with-nth=4 --layout=reverse --gutter ' ' --pointer '▸' --no-separator
+  --with-shell 'bash -c' --footer-border line
+  --color "footer:$MUTED,pointer:$ACCENT,border:$LINE,footer-border:$LINE,preview-border:$LINE,label:$MUTED,ghost:$MUTED")
+PYLIB="$(printf '%q -I %q' "$PYTHON" "$LIB")"
+
+search() {  # search MODE [QUERY]: returns 130 when left with esc
+  local mode=$1 query=${2:-} sel action acct sid cwd name id reply
+  printf '\nReading conversations…\n'
+  lib index
+  local where='right,50%,wrap,border-left' frame=(--border top --border-label ' hq · search ')
+  if [[ $mode == here && -n ${TMUX_PANE:-} ]]; then
+    where='down,55%,wrap,border-top' frame=(--border none)
+    set_label "#[fg=$MUTED] hq · search conversations #[default]"
+  fi
+  # fzf only shows the rows; hqlib does the matching, over the whole text.
+  sel=$(HQ_AGENTS=$(lib agents) fzf "${FZF_LOOK[@]}" --disabled --query "$query" --prompt 'search › ' "${frame[@]}" \
+        --info inline-right --ghost 'words said in any conversation' \
+        --footer 'enter reopen · esc back · "quotes" keep words together' \
+        --bind "start:reload:$PYLIB search {q}" --bind "change:first+reload:$PYLIB search {q}" \
+        --preview "$PYLIB found {2} {3} {q}" --preview-window "$where" --bind 'tab:down,btab:up' </dev/null) || return 130
+  IFS=$'\t' read -r action acct sid _ cwd name id <<<"$sel"
+  case $action in
+    attach) open_session "$mode" "$acct" "$id" "$name" "$cwd" ;;
+    resume) start_session "$mode" "$acct" "$cwd" "$sid" ;;
+    gone)   printf '\n'; pause "Its folder is gone: $(tilde "$cwd"). Claude reopens a conversation from its folder, so this one can only be read here." ;;
+    open)
+      read -rp $'\nThis one is open in another terminal, so Claude would start a copy. Open a copy? [y/N] ' reply
+      [[ $reply == [yY]* ]] && start_session "$mode" "$acct" "$cwd" "$sid" ;;
+  esac
+  return 0
+}
+
+# --- picker -----------------------------------------------------------------
+
+# shellcheck disable=SC2155  # these only hold text; nothing can fail
+choose() {  # choose MODE: the picker. Returns 130 when closed with esc.
+  local mode=$1 out query key sel action acct target cwd name sid d
+  local keys='enter open · ^p scratchpad · ^s search conversations · ^o promote · ^x stop · ^d clear · ^a all · ^r refresh'
+  local hint_t="change-footer:only one account is set up (see $(tilde "$HQ_CONFIG"))"
+  if (( ${#ACCT_NAMES[@]} > 1 )); then
+    keys="$keys · ^t other account"
+    hint_t='change-footer:ctrl-t starts a session on the other account: move to a project first'
+  fi
+  local qc; qc=$(printf %q "$CACHE")
+  local on_t="case {1} in new|scratch) echo 'print(ctrl-t)+accept' ;; *) echo $(printf %q "$hint_t") ;; esac"
+  (( ${#ACCT_NAMES[@]} > 1 )) || on_t="echo $(printf %q "$hint_t")"
+  local me; me=$(printf %q "$SELF")
+  local on_o="$me _is_scratch {5} && echo 'print(ctrl-o)+accept' || echo 'change-footer:ctrl-o promotes a scratchpad: move to one first'"
+  # The short list hides quiet projects; any search looks through all of them.
+  local by_query="[ -n {q} ] && echo 'reload-sync(cat $qc/all)' || echo 'reload-sync(cat $qc/short)'"
+  local on_enter="[ {1} = more ] && echo 'reload-sync(cat $qc/all)' || echo accept"
+  # Full screen: the preview goes under the list, the counts in tmux's label.
+  local frame=(--border top --border-label ' hq ') where='right,45%,wrap,border-left'
+  local on_load="transform-border-label(cat $qc/label)"
+  if [[ $mode == here && -n ${TMUX_PANE:-} ]]; then
+    frame=(--border none) where='down,55%,wrap,border-top'
+    on_load="execute-silent(tmux set-option -p -t $TMUX_PANE @hq_label \"#[fg=$MUTED]\$(cat $qc/label)#[default]\")"
+  fi
+  out=$(lib list | fzf "${FZF_LOOK[@]}" --no-sort --exact --print-query --expect=ctrl-p,ctrl-s,alt-enter \
+        --prompt 'claude › ' "${frame[@]}" --info hidden --footer "$keys" \
+        --ghost 'search sessions and projects, or ctrl-p for a scratchpad' \
+        --bind "load:$on_load" --bind "focus:change-footer($keys)" \
+        --bind "change:transform:$by_query" --bind "enter:transform:$on_enter" \
+        --bind "ctrl-a:reload-sync(cat $qc/all)" \
+        --bind "ctrl-t:transform:$on_t" --bind "ctrl-o:transform:$on_o" \
+        --bind "ctrl-x:execute-silent($me stop {2} {3})+reload($me _refresh {q})" \
+        --bind "ctrl-d:execute-silent($me _rm {2} {3})+reload($me _refresh {q})" \
+        --bind "ctrl-r:reload($me _refresh {q})" --bind 'tab:down,btab:up' \
+        --preview "$PYLIB preview {1} {2} {3} {5} {7}" --preview-window "$where")
+  (( $? == 130 )) && return 130
+  # The query; the --expect key, or empty; "ctrl-t"/"ctrl-o" if its binding
+  # printed it; then the row, if any matched.
+  query=$(sed -n 1p <<<"$out"); key=$(sed -n 2p <<<"$out"); sel=$(sed -n 3p <<<"$out")
+  if [[ $sel == ctrl-[to] ]]; then key=$sel sel=$(sed -n 4p <<<"$out"); fi
+
+  case $key in
+    ctrl-p) new_scratch "$mode" "${ACCT_NAMES[0]}" "$query"; return 0 ;;
+    ctrl-s)
+      search "$mode" "$query"
+      if (( $? == 130 )); then
+        [[ $mode == here ]] && set_label "$IDLE_LABEL"
+        choose "$mode"; return
+      fi
+      return 0 ;;
+  esac
+  if [[ -z $sel ]]; then  # nothing matched: a folder path typed in?
+    d=${query/#\~/$HOME}
+    [[ -n $query && -d $d ]] || return 0
+    action=new target=$(cd "$d" && pwd) acct=$(account_for "$target")
+  else
+    IFS=$'\t' read -r action acct target _ cwd name sid <<<"$sel"
+  fi
+  [[ $key == ctrl-t ]] && acct=$(next_acct "$acct")
+  if [[ $key == ctrl-o ]]; then promote "$mode" "$cwd"; return 0; fi
+  if [[ $key == alt-enter && $action == attach && -n ${TMUX:-} ]]; then
+    # tmux shows one popup at a time, so this opens once the picker has closed.
+    tmux run-shell -b "sleep 0.2; $(printf '%q ' "$SELF" _popup "$(tmux display-message -p '#{client_tty}')" "$acct" "$target" "$name")"
+    return 0
+  fi
+  case $action in
+    attach)  open_session "$mode" "$acct" "$target" "$name" "$cwd" ;;
+    scratch) printf '\n'; new_scratch "$mode" "$acct" --ask ;;
+    new)     start_session "$mode" "$acct" "$target" ;;
+  esac
+  return 0
+}
+
+home() {  # the control pane: the picker, then the session you chose, then the picker
+  keep_title
+  tag_control
+  case ${1:-} in
+    attach) attach "${2:?}" "${3:?}" "${4:-}" ;;
+    trust)  trust "${2:?}" "${3:-}" ;;
+  esac
+  while :; do
+    keep_title
+    set_label "$IDLE_LABEL"
+    clear
+    choose here
+    if (( $? == 130 )); then
+      printf '\nPicker closed. Enter brings it back; ctrl-c leaves a shell here.\n'
+      read -r _ || break
+    fi
+  done
+}
+
+# --- setup ------------------------------------------------------------------
+
+doctor() {
+  local ok=0 a v
+  check() { if [[ $1 == ok ]]; then printf '  ✓ %s\n' "$2"; else printf '  ✗ %s\n' "$2"; ok=1; fi; }
+  at_least() { [[ $(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1) == "$2" ]]; }
+  echo "hq $HQ_VERSION"
+  v=$(tmux -V 2>/dev/null | sed 's/[^0-9.]//g'); at_least "${v:-0}" 3.4 && check ok "tmux $v" || check no "tmux 3.4 or newer (found: ${v:-none})"
+  v=$(fzf --version 2>/dev/null | cut -d' ' -f1); at_least "${v:-0}" 0.66 && check ok "fzf $v" || check no "fzf 0.66 or newer (found: ${v:-none})"
+  "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null && check ok "$("$PYTHON" --version 2>&1)" || check no "Python 3.9 or newer"
+  command -v git >/dev/null && check ok git || check no git
+  v=$("$CLAUDE_BIN" --version 2>/dev/null); [[ -n $v ]] && check ok "$v" || check no "Claude Code ($CLAUDE_BIN)"
+  [[ -f $HQ_CONFIG ]] && echo "Config: $(tilde "$HQ_CONFIG")" || echo "Config: defaults ($(tilde "$HQ_CONFIG") does not exist)"
+  [[ -d $HQ_CODE ]] && check ok "projects in $(tilde "$HQ_CODE")" || check no "HQ_CODE is not a folder: $(tilde "$HQ_CODE")"
+  for a in "${ACCT_NAMES[@]}"; do
+    [[ -d $(config_dir "$a") ]] && check ok "account $a: $(tilde "$(config_dir "$a")")" || check no "account $a: no such folder $(config_dir "$a")"
+    claude_as "$a" agents --json >/dev/null 2>&1 && check ok "  background sessions work" || check no "  \`claude agents --json\` failed"
+    lib hooks check "$a" && check ok "  waiting hooks installed" || echo "  - waiting hooks not installed (optional: hq hooks install)"
+  done
+  return $ok
+}
+
+hooks() {
+  case ${1:-} in install|remove) ;; *) die "usage: hq hooks install|remove" ;; esac
+  local a
+  for a in "${ACCT_NAMES[@]}"; do lib hooks "$1" "$a" "$(dirname "$LIB")/hq-hook" || return 1; done
+}
+
+# --- main -------------------------------------------------------------------
+
+cmd=${1:-}; (( $# )) && shift
+case $cmd in
+  "")       build; go_to_hq ;;
+  build)    build ;;
+  home)     home "$@" ;;
+  pick)     need fzf; choose remote; exit 0 ;;
+  new)      new_session "${1:-$PWD}" ;;
+  scratch)  case ${1:-} in
+              --clean) scratch_clean ;;
+              *)       new_scratch remote "${ACCT_NAMES[0]}" "${*:---ask}" ;;
+            esac ;;
+  promote)  promote remote "$(cd "${1:-$PWD}" 2>/dev/null && pwd || echo "${1:-}")" ;;
+  search)   need fzf; search remote "$*"; exit 0 ;;
+  next)     next_waiting "${1:-}" "${2:-}" ;;
+  send)     send_text "${1:-}" "${2:-}" ;;
+  stop)     stop_session "${1:?account}" "${2:?session id}" ;;
+  account)  account_for "${1:-$PWD}" ;;
+  tag)      tag_control ;;
+  hooks)    hooks "$@" ;;
+  doctor)   doctor ;;
+  badge)    lib badge ;;
+  version|--version) echo "hq $HQ_VERSION" ;;
+  _refresh) lib list >/dev/null; if [[ -n ${1:-} ]]; then cat "$CACHE/all"; else cat "$CACHE/short"; fi ;;
+  _rm)      remove_session "${1:?}" "${2:?}" ;;
+  _peek)    claude_as "${1:?}" attach "${2:?}" ;;
+  _popup)   popup_session "$@" ;;
+  _send_pick) send_pick "${1:-$HOME}" ;;
+  _is_scratch) is_scratch "${1:-}" ;;
+  help|-h|--help) sed -n '3,/^# =====/p' "$SELF" | sed '$d; s/^# \{0,1\}//' ;;
+  *)        echo "hq: unknown command: $cmd (try hq help)" >&2; exit 1 ;;
+esac

@@ -1,0 +1,28 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tmux and fzf
+        env:
+          FZF: 0.66.0   # the oldest version hq supports
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew install tmux; os=darwin_arm64
+          else sudo apt-get update && sudo apt-get install -y tmux; os=linux_amd64; fi
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/junegunn/fzf/releases/download/v$FZF/fzf-$FZF-$os.tar.gz" | tar xz -C "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: ./test/run.sh
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -S warning bin/hq lib/hq-hook hq.tmux install.sh test/run.sh

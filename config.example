@@ -1,0 +1,37 @@
+# hq's config: ~/.config/hq/config. It is a bash file; everything is optional.
+
+# Where your projects live. hq lists every git repo under it.
+HQ_CODE=~/code
+
+# More folders to search for git repos, separated by colons (default: HQ_CODE).
+#HQ_ROOTS=~/code:~/work
+
+# Folders that always stay at the top of the project list (default: HQ_CODE).
+#HQ_PINNED=~/code:~/dotfiles
+
+# Folder names to skip when looking for repos.
+#HQ_IGNORE="node_modules archive"
+
+# Where scratchpads go.
+#HQ_SCRATCH=~/code/scratch
+
+# Where `hq promote` can put a new project, relative to HQ_CODE. With more than
+# one, it asks.
+#HQ_PROMOTE=(. apps tools)
+
+# Desktop notifications when a background session starts waiting on you.
+#HQ_NOTIFY=off
+
+# More than one Claude account? Name them:
+#   account NAME CLAUDE_CONFIG_DIR [COLOR] [FOLDER]
+# The first is the default. Any other takes every project under its FOLDER, so
+# work in ~/code/work can never start on your personal login.
+#account personal ~/.claude      "#7daea3"
+#account work     ~/.claude-work "#d8a657" ~/code/work
+
+# Optional project notes, shown in the list and the preview. A JSON file:
+#   {"~/code/app": {"status": "active", "description": "What it is",
+#                   "tags": ["swift"], "todos": ["ship it"]}}
+# status: active, maintain, paused, reference, snapshot (all but active are
+# hidden from the short list when quiet), or dead, archived, data (never shown).
+#HQ_NOTES=~/.config/hq/notes.json

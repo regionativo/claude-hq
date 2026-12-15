@@ -1,0 +1,12 @@
+# Ghostty settings that go well with hq. Copy what you like into
+# ~/.config/ghostty/config, then reload (cmd+shift+, on macOS).
+
+# Open straight into hq instead of a plain shell:
+#command = ~/.local/bin/hq
+
+# cmd+shift+h types your tmux prefix and then "a" to open the picker from any
+# window. \x02 is ctrl-b, tmux's default prefix; use \x01 for ctrl-a, \x06 for ctrl-f.
+#keybind = cmd+shift+h=text:\x02a
+
+# shift+enter for a new line in Claude's prompt.
+#keybind = shift+enter=text:\n

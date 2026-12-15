@@ -1,0 +1,102 @@
+# claude-hq
+
+A project-first control center for [Claude Code](https://code.claude.com), built for **tmux** and **Ghostty**.
+
+One screen lists every Claude session you have running and every project you could start one in. Pick one and it opens right there; leave it and the list comes back, while Claude keeps working in the background.
+
+![The picker: running sessions first, then scratchpads and projects, with a preview below](docs/picker.svg)
+
+## What it does
+
+- **Scratchpads you can promote.** `ctrl-p` starts a session in a fresh folder, no questions asked. If the idea turns into something real, `ctrl-o` moves it into your projects, makes it a git repo, and carries on with the *same conversation*.
+- **Projects and sessions in one list.** Waiting sessions come first, then everything under `~/code`, most recently touched first. The preview shows the last exchange, or the project's README and recent commits.
+- **See who is waiting on you.** Sessions that need you appear by name in the tmux status bar. Click a name to answer it in a popup, or press a key to open whichever has waited longest.
+- **Search every past conversation.** `ctrl-s` looks through everything you and Claude said, in any project, and reopens the one you pick.
+- **More than one Claude account.** Give each account a folder, and work projects can never start on your personal login.
+
+It is a bash script and a Python file with no packages to install. Sessions are Claude Code's own [background sessions](https://code.claude.com/docs/en/agent-view), so they survive closing the window, or hq itself.
+
+## Install
+
+You need macOS, tmux 3.4+, fzf 0.66+, Python 3.9+, git and a recent Claude Code (built and tested with 2.1.347).
+
+```sh
+brew install tmux fzf
+git clone https://github.com/regionativo/claude-hq ~/.local/share/claude-hq
+~/.local/share/claude-hq/install.sh
+```
+
+The installer links `hq` into `~/.local/bin` and writes `~/.config/hq/config`. It asks before adding a line to your tmux config, and before adding hooks to Claude Code's settings. Then run `hq`. If something looks off, `hq doctor` checks everything.
+
+With [tpm](https://github.com/tmux-plugins/tpm), `set -g @plugin 'regionativo/claude-hq'` loads the tmux keys; run the installer from `~/.tmux/plugins/claude-hq` for the rest.
+
+**Linux:** the code is written to work there and the tests run on it, but nobody has used it day to day yet. Reports are welcome. **Windows** is not supported.
+
+## Keys
+
+In the picker:
+
+| Key | |
+|---|---|
+| `enter` | open the session, or start one in the project |
+| `ctrl-p` | new scratchpad, named after what you typed |
+| `ctrl-o` | promote a scratchpad to a project |
+| `ctrl-s` | search past conversations |
+| `alt-enter` | open the session in a popup |
+| `ctrl-x` / `ctrl-d` | stop a session / clear a finished one |
+| `ctrl-t` | start on the next account |
+| `ctrl-a` / `ctrl-r` | show every project / refresh |
+
+Type a folder path that isn't listed and press enter to start there. **Inside a session, `ctrl-z` leaves it running and brings the picker back.**
+
+Anywhere in tmux, after your prefix:
+
+| Key | | Option |
+|---|---|---|
+| `a` | the picker, as a popup | `@hq_pick_key` |
+| `P` | new scratchpad | `@hq_scratch_key` |
+| `A` | the session that has waited longest | `@hq_next_key` |
+| `S` in copy mode | send the selection to a session | `@hq_send_key` |
+
+Change one with `set -g @hq_pick_key g` before the line that loads hq, or set it to `none` to leave that key alone. Clicking names in the status bar needs `set -g mouse on`.
+
+## Ghostty
+
+hq works in any terminal that runs tmux. Ghostty also tells tmux when its window has focus, so a session you are already looking at doesn't nag you. [`ghostty.example`](ghostty.example) has optional settings: opening straight into hq, and a shortcut for the picker.
+
+## Configure
+
+Everything is optional. [`config.example`](config.example) covers where your projects live, promote destinations, accounts, notifications, and project notes.
+
+Two accounts look like this:
+
+```sh
+account personal ~/.claude      "#7daea3"
+account work     ~/.claude-work "#d8a657" ~/code/work
+```
+
+## Good to know
+
+- **Trust prompts.** Claude asks you to trust each new git repo once. A background session can't show that prompt, so hq opens an ordinary one: accept it, type `/exit`, and your session starts.
+- **How far back search goes.** Claude Code deletes conversations after 30 days unless you raise `cleanupPeriodDays` in its settings.
+- **What it stores.** Everything stays on your machine. The search index (`~/.cache/hq`) is a copy of what was said in your conversations, across all your accounts, readable only by you.
+- **What promote moves.** Claude files conversations by folder path, so promote also moves that folder's entry in Claude's `projects` directory. This is an internal layout, and a Claude Code update could change it.
+- **Name clash.** Homebrew has an unrelated `hq` (an HTML tool). If you use it, link this one under another name.
+
+## Uninstall
+
+```sh
+hq hooks remove
+rm ~/.local/bin/hq
+rm -rf ~/.local/share/claude-hq ~/.config/hq ~/.cache/hq ~/.local/state/hq
+```
+
+Then delete the `hq.tmux` line from your tmux config.
+
+## Similar tools
+
+[Agent Deck](https://github.com/asheshgoplani/agent-deck), [Claude Squad](https://github.com/smtg-ai/claude-squad), [agent-manager](https://github.com/wainmann/agent-manager) and [tmux-claude-hatch](https://github.com/craftzdog/tmux-claude-hatch) are all worth a look, especially if you use agents other than Claude. hq is for people who think in projects and half-formed ideas first, and agents second.
+
+## License
+
+MIT. This is an independent project, not affiliated with or endorsed by Anthropic.
