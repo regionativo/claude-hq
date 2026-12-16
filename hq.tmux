@@ -7,9 +7,11 @@ opt() { local v; v=$(tmux show-options -gqv "$1"); printf %s "${v:-$2}"; }
 
 # Keys, after the tmux prefix. Set an option to "none" to leave a key alone.
 pick=$(opt @hq_pick_key a) scratch=$(opt @hq_scratch_key P) next=$(opt @hq_next_key A) send=$(opt @hq_send_key S)
+shell=$(opt @hq_shell_key T)
 [[ $pick == none ]]    || tmux bind-key "$pick" display-popup -E -w 85% -h 75% "$q pick"
 [[ $scratch == none ]] || tmux bind-key "$scratch" display-popup -E -w 70 -h 6 -T " hq · scratchpad " "$q scratch"
 [[ $next == none ]]    || tmux bind-key "$next" run-shell -b "$q next '#{client_tty}'"
+[[ $shell == none ]]   || tmux bind-key "$shell" run-shell -b "$q shell '#{pane_id}'"
 [[ $send == none ]]    || for table in copy-mode copy-mode-vi; do
   tmux bind-key -T "$table" "$send" send-keys -X copy-pipe-and-cancel "$q send '#{client_tty}' #{q:pane_current_path}"
 done

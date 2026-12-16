@@ -713,10 +713,24 @@ def repos(root, depth=5):
             yield from repos(e.path, depth - 1)
 
 
+SHELL_NAMES = ("sh", "bash", "zsh", "fish", "ksh", "dash", "nu", "tcsh")
+
+
+def shells_away():
+    """What runs in the shells hq keeps for each session while it isn't open: {id: "$ node"}."""
+    out = {}
+    for line in tmux("list-panes", "-s", "-t", "=%s-shells" % (ENV("HQ_SESSION") or "hq"),
+                     "-F", "#{window_name}\t#{pane_current_command}").splitlines():
+        ident, _, cmd = line.partition("\t")
+        out.setdefault(ident, []).extend([] if cmd in SHELL_NAMES else [cmd])
+    return {ident: "$ " + (" ".join(cmds) or "shell") for ident, cmds in out.items()}
+
+
 def cmd_list():
     notes = load_notes()
     running = running_sessions()
     busy = {os.path.realpath(r.get("cwd") or HOME) for _, r in running}
+    shells = shells_away()
     rows_all, rows_short = [], []
     counts = {"blocked": 0, "working": 0, "done": 0, "idle": 0}
 
@@ -735,10 +749,11 @@ def cmd_list():
         nm = name[:24]
         look = fg("#a89984", "3;") if quiet else (BOLD + TEXT if st == "blocked" else TEXT)
         when = age((r.get("startedAt") or 0) / 1000)
-        disp = "%s %s %s%s%s%s%s%4s%s  %s%s%s" % (
+        beside = fg("#89b482") + shells[r["id"]] + OFF + "  " if r["id"] in shells else ""
+        disp = "%s %s %s%s%s%s%s%4s%s  %s%s%s%s" % (
             tag(acct), GLYPH.get(st, "?"), look, nm, OFF, pad(nm, 25),
             DIM, when, OFF,
-            FAINT if quiet else DIM, r["line"], OFF)
+            beside, FAINT if quiet else DIM, r["line"], OFF)
         emit("attach\t%s\t%s\t%s\t%s\t%s\t%s" % (acct, r["id"], disp, cwd, name, r.get("sessionId", "")))
 
     # A new scratchpad, then the scratchpads you have.

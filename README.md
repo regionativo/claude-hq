@@ -56,9 +56,18 @@ Anywhere in tmux, after your prefix:
 | `a` | the picker, as a popup | `@hq_pick_key` |
 | `P` | new scratchpad | `@hq_scratch_key` |
 | `A` | the session that has waited longest | `@hq_next_key` |
+| `T` | show or hide the session's shell | `@hq_shell_key` |
 | `S` in copy mode | send the selection to a session | `@hq_send_key` |
 
 Change one with `set -g @hq_pick_key g` before the line that loads hq, or set it to `none` to leave that key alone. Clicking names in the status bar needs `set -g mouse on`.
+
+## Shells beside a session
+
+Split the control window as you would any other: the new pane belongs to the session that is open. Leave the session and its panes go with it, still running; come back and they return as you left them. The picker shows `$` on sessions that have some, with what is running in them. `T` opens the first one for you in the session's folder, then hides and shows them.
+
+Stopping or clearing a session closes its shells, except any that are still running something. Those stay in the tmux session `hq-shells`.
+
+To make your own splits start in the session's folder too, bind them with `-c`: `bind - split-window -v -c "#{pane_current_path}"`.
 
 ## Ghostty
 

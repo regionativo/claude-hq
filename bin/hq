@@ -11,6 +11,7 @@
 #   hq scratch --clean   pick scratchpads untouched for 30+ days to trash
 #   hq search [WORDS]    search what was said in past conversations; reopen one
 #   hq next              open the session that has waited on you the longest
+#   hq shell             show or hide the shells beside the open session
 #   hq stop ACCOUNT ID   stop a background session (its conversation is kept)
 #   hq hooks install     add the Claude Code hooks behind the waiting badges
 #   hq hooks remove      take them out again
@@ -25,6 +26,7 @@
 #   ctrl-r   refresh
 # Type a folder path that isn't listed and press enter to start a session there.
 # Inside a session, ctrl-z leaves it running and brings the picker back.
+# Panes you split beside a session belong to it: they leave and return with it.
 #
 # Config: ~/.config/hq/config (see config.example).
 # ============================================================================
@@ -82,7 +84,7 @@ PYTHON=${HQ_PYTHON:-python3}
 CACHE=$HQ_CACHE
 SESSION=${HQ_SESSION:-hq}
 CONTROL="=$SESSION:control"
-MAIN="$CONTROL.{top-left}"
+SHELLS="$SESSION-shells"
 MUTED="#928374" ACCENT="#e78a4e" LINE="#504945"
 
 acct_index() { local i; for i in "${!ACCT_NAMES[@]}"; do [[ ${ACCT_NAMES[i]} == "$1" ]] && { echo "$i"; return; }; done; die "no such account: $1"; }
@@ -130,12 +132,20 @@ pane_is_hq() {  # the pane's shell is running `hq home`
   pgrep -P "$pid" -f "hq home" >/dev/null 2>&1
 }
 
+# The control pane: the one that runs `hq home`, wherever splits have put it.
+main_pane() {
+  local p
+  p=$(tmux list-panes -t "$CONTROL" -f '#{@hq_main}' -F '#{pane_id}' 2>/dev/null | head -1)
+  echo "${p:-$(tmux display-message -p -t "$CONTROL.{top-left}" '#{pane_id}')}"
+}
+
 start_in_pane() {  # start_in_pane DIR ARGS...: run hq ARGS in the control pane, then leave a shell there
-  local dir=$1; shift
+  local dir=$1 main; shift
+  main=$(main_pane)
   [[ -d $dir ]] || dir=$HOME
   # shellcheck disable=SC2016  # expanded by the inner sh, which outlives a ctrl-c
-  tmux respawn-pane -k -t "$MAIN" -c "$dir" sh -c 'trap : INT; "$@"; exec "${SHELL:-/bin/sh}"' sh "$SELF" "$@"
-  tmux select-pane -t "$MAIN" -T hq
+  tmux respawn-pane -k -t "$main" -c "$dir" sh -c 'trap : INT; "$@"; exec "${SHELL:-/bin/sh}"' sh "$SELF" "$@"
+  tmux select-pane -t "$main" -T hq
 }
 
 # tmux-resurrect misreads its save file when a pane title is empty, and Claude
@@ -176,7 +186,7 @@ build() {
     tmux new-window -d -t "=$SESSION:" -n control -c "$dir"
   fi
   tmux set-option -w -t "$CONTROL" automatic-rename off
-  pane_is_hq "$MAIN" || start_in_pane "$dir" home
+  pane_is_hq "$(main_pane)" || start_in_pane "$dir" home
   tag_control
   tmux select-window -t "$CONTROL"
 }
@@ -192,12 +202,109 @@ show_in_control() {  # show_in_control DIR ARGS...
   [[ -n ${TMUX:-} && $(tmux display-message -p '#S') == "$SESSION" ]] || go_to_hq
 }
 
+# --- shells beside a session --------------------------------------------------
+# Every other pane in the control window belongs to the session open in it, or to
+# the picker. The window's @hq_owner says which. When another takes over, they
+# move, still running, to the tmux session $SHELLS, in windows named after their
+# owner, and come back with it.
+
+owner() { local o; o=$(tmux show-options -w -t "$CONTROL" -qv @hq_owner 2>/dev/null); echo "${o:-picker}"; }
+
+shells_shown() {  # "INDEX PANE" of each, INDEX counted from the control pane
+  local main at i p
+  main=$(main_pane)
+  at=$(tmux display-message -p -t "$main" '#{pane_index}')
+  tmux list-panes -t "$CONTROL" -F '#{pane_index} #{pane_id}' | while read -r i p; do
+    [[ $p == "$main" ]] || echo "$(( i - at )) $p"
+  done
+}
+shells_away() {  # shells_away OWNER [FILTER]: the same, for those out of sight
+  tmux list-panes -s -t "=$SHELLS" -f "#{&&:#{==:#{window_name},$1},${2:-1}}" \
+    -F '#{?@hq_pos,#{@hq_pos},1} #{pane_id}' 2>/dev/null | sort -n
+}
+
+put_away() {  # put_away OWNER [hide]: "hide" keeps them away until you ask for them
+  local shown layout pos p tmp=""
+  shown=$(shells_shown)
+  [[ -n $shown ]] || return 0
+  layout=$(tmux display-message -p -t "$CONTROL" '#{window_layout}')
+  # A tmux session needs a window to exist, and goes when its last one does.
+  tmux has-session -t "=$SHELLS" 2>/dev/null ||
+    tmp=$(tmux new-session -d -P -F '#{window_id}' -s "$SHELLS" 'sleep 60')
+  while read -r pos p; do
+    tmux set-option -p -t "$p" @hq_pos "$pos"
+    tmux set-option -p -t "$p" @hq_layout "$layout"
+    tmux set-option -p -t "$p" @hq_hide "${2:+1}"
+    tmux break-pane -d -s "$p" -n "$1" -t "=$SHELLS:"
+  done <<<"$shown"
+  [[ -z $tmp ]] || tmux kill-window -t "$tmp"
+}
+
+bring_back() {  # bring_back OWNER [FILTER]
+  local away main layout="" pos p n=0 before=() after=() now
+  away=$(shells_away "$@")
+  [[ -n $away ]] || return 0
+  main=$(main_pane)
+  while read -r pos p; do
+    [[ -n $layout ]] || layout=$(tmux show-options -p -t "$p" -qv @hq_layout)
+    tmux join-pane -d -v -s "$p" -t "$main" || continue
+    tmux select-layout -t "$CONTROL" even-vertical   # room for the next one
+    if (( pos < 0 )); then before+=("$p"); else after+=("$p"); fi
+  done <<<"$away"
+  # A layout goes by the order of the panes, so put them in theirs first.
+  for p in ${before[@]+"${before[@]}"} "$main" ${after[@]+"${after[@]}"}; do
+    n=$(( n + 1 ))
+    now=$(tmux list-panes -t "$CONTROL" -F '#{pane_id}' | sed -n "${n}p")
+    [[ $now == "$p" ]] || tmux swap-pane -d -s "$p" -t "$now"
+  done
+  # It only fits if none was closed or added meanwhile; if not, they stay even.
+  [[ -z $layout ]] || tmux select-layout -t "$CONTROL" "$layout" 2>/dev/null
+  return 0
+}
+
+shells_of() {  # shells_of OWNER: from now on the control window is this one's
+  local was; was=$(owner)
+  [[ -n ${TMUX_PANE:-} && $was != "$1" ]] || return 0
+  put_away "$was"
+  tmux set-option -w -t "$CONTROL" @hq_owner "$1"
+  bring_back "$1" '#{!:#{@hq_hide}}'
+  tmux select-pane -t "$(main_pane)"
+}
+
+toggle_shells() {  # toggle_shells PANE: the key
+  local who p main
+  if [[ $(tmux display-message -p -t "${1:-}" '#{session_name}:#{window_name}') != "$SESSION:control" ]]; then
+    tmux display-message "hq: this shows the shells of the session open in hq's control window"
+    return 0
+  fi
+  who=$(owner) main=$(main_pane)
+  if [[ -n $(shells_shown) ]]; then put_away "$who" hide; return; fi
+  bring_back "$who"
+  p=$(shells_shown | tail -1)
+  if [[ -n $p ]]; then tmux select-pane -t "${p#* }"
+  else tmux split-window -v -l 30% -t "$main" -c "$(tmux display-message -p -t "$main" '#{pane_current_path}')"; fi
+}
+
+close_shells() {  # close_shells OWNER: its session is gone. Only the idle ones.
+  local p cmd pid kept=""
+  while read -r _ p; do
+    [[ -n $p ]] || continue
+    read -r pid cmd < <(tmux display-message -p -t "$p" '#{pane_pid} #{pane_current_command}')
+    case $cmd in
+      sh|bash|zsh|fish|ksh|dash|nu|tcsh) pgrep -P "$pid" >/dev/null || { tmux kill-pane -t "$p"; continue; } ;;
+    esac
+    kept="$kept $cmd"
+  done < <(shells_away "$1"; [[ $(owner) == "$1" ]] && shells_shown)
+  [[ -z $kept ]] || tmux display-message -d 6000 "hq: still running beside it:$kept. Kept in the tmux session $SHELLS"
+}
+
 # --- sessions ---------------------------------------------------------------
 
 attach() {  # attach ACCOUNT ID [NAME]: in this pane, until you leave it
   local acct=$1 id=$2 name=${3:-$2} t0=$SECONDS rc tag=""
   (( ${#ACCT_NAMES[@]} > 1 )) && tag=" · $acct"
   if [[ -n ${TMUX_PANE:-} ]]; then
+    shells_of "$id"
     tmux set-option -p -t "$TMUX_PANE" @hq_sid "$id"
     set_label "#[fg=#171512,bg=$(acct_color "$acct"),bold] ${name//#/##}$tag #[default]"
   fi
@@ -264,6 +371,7 @@ $START_OUT
 trust() {  # trust ACCOUNT [RESUME_ID]
   local acct=$1 dir=$PWD
   keep_title
+  shells_of picker
   printf '\nClaude needs you to trust %s first.\n' "$(tilde "$dir")"
   printf 'Accept the prompt, then type /exit. The session starts right after.\n\n'
   claude_as "$acct"
@@ -285,13 +393,14 @@ new_session() {  # hq new [DIR]
 
 stop_session() {  # stop_session ACCOUNT ID
   [[ $2 =~ ^[0-9a-f]+$ ]] || return 0   # not a session row
-  claude_as "$1" stop "$2" >/dev/null 2>&1
+  claude_as "$1" stop "$2" >/dev/null 2>&1 && close_shells "$2"
   lib badge &
 }
 remove_session() {  # remove_session ACCOUNT ID: drop a finished one from the list
   [[ $2 =~ ^[0-9a-f]+$ ]] || return 0
   local out
-  out=$(claude_as "$1" rm "$2" 2>&1) || tmux display-message "hq: ${out%%$'\n'*}"
+  if out=$(claude_as "$1" rm "$2" 2>&1); then close_shells "$2"
+  else tmux display-message "hq: ${out%%$'\n'*}"; fi
   lib badge &
 }
 
@@ -348,6 +457,7 @@ promote() {
     [[ -n $line ]] || continue
     claude_as "$acct" stop "$line" >/dev/null 2>&1
     claude_as "$acct" rm "$line" >/dev/null 2>&1
+    close_shells "$line"
   done < <(lib ids "$acct" "$src")
 
   mkdir -p "$parent" && mv "$src" "$dest" || { pause "hq: could not move it."; return 1; }
@@ -430,11 +540,12 @@ send_pick() {  # send_pick SRC_DIR: choose a session, open it, paste the text un
     open_session remote "$acct" "$target" "$name" "$cwd"
   fi
   [[ -n $target ]] || return 0
+  local main; main=$(main_pane)
   for _ in $(seq 1 40); do  # up to ~10s for the session to show its prompt
-    if [[ $(tmux show-options -p -t "$MAIN" -qv @hq_sid) == "$target" ]] &&
-       tmux capture-pane -p -t "$MAIN" | grep -q '❯'; then
+    if [[ $(tmux show-options -p -t "$main" -qv @hq_sid) == "$target" ]] &&
+       tmux capture-pane -p -t "$main" | grep -q '❯'; then
       sleep 0.3
-      tmux load-buffer -b hq-send "$CACHE/send.txt" && tmux paste-buffer -p -d -b hq-send -t "$MAIN"
+      tmux load-buffer -b hq-send "$CACHE/send.txt" && tmux paste-buffer -p -d -b hq-send -t "$main"
       return 0
     fi
     sleep 0.25
@@ -552,6 +663,7 @@ choose() {  # choose MODE: the picker. Returns 130 when closed with esc.
 }
 
 home() {  # the control pane: the picker, then the session you chose, then the picker
+  if [[ -n ${TMUX_PANE:-} ]]; then tmux set-option -p -t "$TMUX_PANE" @hq_main 1; fi
   keep_title
   tag_control
   case ${1:-} in
@@ -560,6 +672,7 @@ home() {  # the control pane: the picker, then the session you chose, then the p
   esac
   while :; do
     keep_title
+    shells_of picker
     set_label "$IDLE_LABEL"
     clear
     choose here
@@ -616,6 +729,7 @@ case $cmd in
   search)   need fzf; search remote "$*"; exit 0 ;;
   next)     next_waiting "${1:-}" "${2:-}" ;;
   send)     send_text "${1:-}" "${2:-}" ;;
+  shell)    toggle_shells "${1:-${TMUX_PANE:-}}" ;;
   stop)     stop_session "${1:?account}" "${2:?session id}" ;;
   account)  account_for "${1:-$PWD}" ;;
   tag)      tag_control ;;
