@@ -58,7 +58,7 @@ ok "every row names its account"         '[[ $(row) == *"	 me   "* ]] && grep -q
 ok "an unused session is not waiting"    '[[ $(row) == *"○ "*"nothing asked yet"* ]] && grep -q "2 not started" ~/.cache/hq/label && ! grep -q waiting ~/.cache/hq/label'
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}' > "$talk"
 ok "one stopped at its first tool call is" '[[ $(row) == *"● "* ]]'
-echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Which one?"}]}}' > "$talk"
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Which one?\n```\nls\n```"}]}}' > "$talk"
 ok "and so is one that asked something"  '[[ $(row) == *"● "*"Which one?"* ]] && grep -q "1 waiting" ~/.cache/hq/label'
 : > "$talk"
 
@@ -111,7 +111,31 @@ ok "until you ask for them"              '[[ $(shown) == "$before" ]]'
 show "$two"; until_ok "! pgrep -P $(t display-message -p -t "$first" '#{pane_pid}') >/dev/null"
 "$hq" stop me "$one"
 ok "stopping closes the idle shell, not the busy one" '[[ $(away) == "$one $above" ]]'
+# a session Claude finished, then ended the process of
+over() { python3 - "$HOME/.claude/fake-agents.json" "$two" "$1" <<'P'
+import json, os, sys, time
+db, ident, days = sys.argv[1:]
+rows = json.load(open(db))
+for r in rows:
+    if r["id"] == ident:
+        r.pop("pid", None); r["state"] = "done"; r["startedAt"] = (time.time() - float(days) * 86400) * 1000
+        log = "%s/.claude/projects/%s/%s.jsonl" % (os.environ["HOME"], "".join(c if c.isalnum() else "-" for c in r["cwd"]), r["sessionId"])
+        os.utime(log, (r["startedAt"] / 1000,) * 2)
+json.dump(rows, open(db, "w"))
+P
+"$hq" _refresh > "$HOME/short"; "$hq" _refresh x > "$HOME/all"; }
+over 1
+ok "a finished session stays listed"     'grep -q "^attach	me	$two	" "$HOME/short"'
+over 9
+ok "an old one only when you search"     '! grep -q "^attach	me	$two	" "$HOME/short" && grep -q "^attach	me	$two	" "$HOME/all"'
 t kill-pane -t "$above"; t set-environment -gu FAKE_ATTACH; unset FAKE_ATTACH
+
+# opened from the picker, in place, the pane's folder has to follow
+"$hq" new ~/desk >/dev/null 2>&1
+until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
+t send-keys -t "$main" -l "$HOME/code/apps"; sleep 1; t send-keys -t "$main" Enter
+ok "the pane is in the session's folder" 'until_ok "[[ \$(t display-message -p -t $main \"#{pane_current_path}\") == $HOME/code/apps ]]"'
+until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 
 # promote, from a session that is stopped but still listed
 proj="$HOME/.claude/projects"

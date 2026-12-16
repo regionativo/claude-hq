@@ -143,8 +143,10 @@ start_in_pane() {  # start_in_pane DIR ARGS...: run hq ARGS in the control pane,
   local dir=$1 main; shift
   main=$(main_pane)
   [[ -d $dir ]] || dir=$HOME
+  # set -m makes hq the foreground job: tmux takes the pane's folder (for the
+  # border, and for your splits) from that, and this outer sh never changes folder.
   # shellcheck disable=SC2016  # expanded by the inner sh, which outlives a ctrl-c
-  tmux respawn-pane -k -t "$main" -c "$dir" sh -c 'trap : INT; "$@"; exec "${SHELL:-/bin/sh}"' sh "$SELF" "$@"
+  tmux respawn-pane -k -t "$main" -c "$dir" sh -c 'trap : INT; set -m; "$@"; exec "${SHELL:-/bin/sh}"' sh "$SELF" "$@"
   tmux select-pane -t "$main" -T hq
 }
 
