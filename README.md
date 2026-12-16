@@ -4,7 +4,7 @@ A project-first control center for [Claude Code](https://code.claude.com), built
 
 One screen lists every Claude session you have running and every project you could start one in. Pick one and it opens right there; leave it and the list comes back, while Claude keeps working in the background.
 
-![The picker: running sessions first, then scratchpads and projects, with a preview below](docs/picker.svg)
+![The INDEX: running sessions first, then scratchpads and projects, with a preview below](docs/index.svg)
 
 ## What it does
 
@@ -34,7 +34,7 @@ With [tpm](https://github.com/tmux-plugins/tpm), `set -g @plugin 'regionativo/cl
 
 ## Keys
 
-In the picker:
+In the INDEX:
 
 | Key | |
 |---|---|
@@ -47,13 +47,13 @@ In the picker:
 | `ctrl-t` | start on the next account |
 | `ctrl-a` / `ctrl-r` | show every project / refresh |
 
-Type a folder path that isn't listed and press enter to start there. **Inside a session, `ctrl-z` leaves it running and brings the picker back.**
+Type a folder path that isn't listed and press enter to start there. **Inside a session, `ctrl-z` leaves it running and brings the INDEX back.**
 
 Anywhere in tmux, after your prefix:
 
 | Key | | Option |
 |---|---|---|
-| `a` | the picker, as a popup | `@hq_pick_key` |
+| `a` | the INDEX, as a popup | `@hq_pick_key` |
 | `P` | new scratchpad | `@hq_scratch_key` |
 | `A` | the session that has waited longest | `@hq_next_key` |
 | `T` | show or hide the session's shell | `@hq_shell_key` |
@@ -63,7 +63,7 @@ Change one with `set -g @hq_pick_key g` before the line that loads hq, or set it
 
 ## Shells beside a session
 
-Split the control window as you would any other: the new pane belongs to the session that is open. Leave the session and its panes go with it, still running; come back and they return as you left them. The picker shows `$` on sessions that have some, with what is running in them. `T` opens the first one for you in the session's folder, then hides and shows them.
+Split the control window as you would any other: the new pane belongs to the session that is open. Leave the session and its panes go with it, still running; come back and they return as you left them. The INDEX shows `$` on sessions that have some, with what is running in them. `T` opens the first one for you in the session's folder, then hides and shows them.
 
 Stopping or clearing a session closes its shells, except any that are still running something. Those stay in the tmux session `hq-shells`.
 
@@ -71,7 +71,7 @@ To make your own splits start in the session's folder too, bind them with `-c`: 
 
 ## Ghostty
 
-hq works in any terminal that runs tmux. Ghostty also tells tmux when its window has focus, so a session you are already looking at doesn't nag you. [`ghostty.example`](ghostty.example) has optional settings: opening straight into hq, and a shortcut for the picker.
+hq works in any terminal that runs tmux. Ghostty also tells tmux when its window has focus, so a session you are already looking at doesn't nag you. [`ghostty.example`](ghostty.example) has optional settings: opening straight into hq, and a shortcut for the INDEX.
 
 ## Configure
 
@@ -88,7 +88,7 @@ account work     ~/.claude-work "#d8a657" ~/code/work
 
 - **Trust prompts.** Claude asks you to trust each new git repo once. A background session can't show that prompt, so hq opens an ordinary one: accept it, type `/exit`, and your session starts.
 - **How far back search goes.** Claude Code deletes conversations after 30 days unless you raise `cleanupPeriodDays` in its settings.
-- **What it stores.** Everything stays on your machine. The search index (`~/.cache/hq`) is a copy of what was said in your conversations, across all your accounts, readable only by you.
+- **What it stores.** Everything stays on your machine. The search data (`~/.cache/hq`) is a copy of what was said in your conversations, across all your accounts, readable only by you.
 - **What promote moves.** Claude files conversations by folder path, so promote also moves that folder's entry in Claude's `projects` directory. This is an internal layout, and a Claude Code update could change it.
 - **Name clash.** Homebrew has an unrelated `hq` (an HTML tool). If you use it, link this one under another name.
 

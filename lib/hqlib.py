@@ -1,6 +1,6 @@
 """hqlib.py: the data side of hq. Python 3.9+, standard library only.
 
-    list                  build the picker's rows: CACHE/all (every row),
+    list                  build the INDEX's rows: CACHE/all (every row),
                           CACHE/short (the default view) and CACHE/label (the
                           counts); prints CACHE/short. Tab-separated rows:
                           ACTION ACCOUNT TARGET DISPLAY CWD NAME SESSION_ID
@@ -40,6 +40,7 @@ FOLDER = {a[0]: a[4] for a in ACCOUNTS}
 WIDE = max(map(len, NAMES)) if len(NAMES) > 1 else 0    # the account column; hidden with one account
 QUIET = ("paused", "reference", "maintain", "snapshot")   # hidden in the short view...
 QUIET_DAYS, LOOSE_DAYS = 21, 60                          # ...unless touched this recently
+DONE_DAYS = 3                                            # finished sessions stay in it this long
 
 
 def fg(hexrgb, extra=""):
@@ -171,15 +172,19 @@ def background(rows):
     return [r for r in rows if r.get("kind") == "background" and r.get("id")]
 
 
-def running_sessions():
-    rows = [r for r in background(agents()) if r.get("active")]
+def open_sessions():
+    """The sessions you haven't stopped or cleared. Claude ends the process of one that has
+    been finished for a while and leaves it out of its own list ("active"), but it opens as before."""
+    rows = [r for r in background(agents()) if r.get("active") or r.get("state") == "done"]
     for r in rows:
+        logs = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[r["acct"]], r.get("sessionId")))
+        r["used"] = max([(r.get("startedAt") or 0) / 1000] + [mtime(f) for f in logs])
         r["line"] = session_line(r["acct"], r.get("sessionId", ""))
         # Claude calls a session "blocked" from the moment it opens, when all it
         # needs is a first prompt. That isn't waiting on you.
         if r.get("state") == "blocked" and r["line"] == NOTHING:
             r["state"] = "idle"
-    rows.sort(key=lambda r: (ORDER.get(r.get("state"), 4), -(r.get("startedAt") or 0)))
+    rows.sort(key=lambda r: (ORDER.get(r.get("state"), 4), -r["used"]))
     return [(r["acct"], r) for r in rows]
 
 
@@ -253,7 +258,9 @@ def exchange(path, head=False, nbytes=400000):
 
 
 def one_line(text, limit=200):
-    lines = [l for l in (text or "").strip().splitlines() if l.strip()]
+    text = text or ""
+    prose = re.sub(r"^\s*```.*?(^\s*```\s*$|\Z)", "", text, flags=re.S | re.M)   # not a code block, if there is more
+    lines = [l for l in (prose if prose.strip() else text).splitlines() if l.strip(" \t`")]
     if not lines:
         return ""
     s = re.sub(r"[*`#>]|^\s*[-•]\s*", "", lines[-1]).strip()
@@ -449,7 +456,7 @@ def cmd_search(query):
         acct, sid = conv["acct"], os.path.basename(path)[:-6]
         run = live.get((acct, sid))
         action = "attach" if run else "open" if (acct, sid) in elsewhere else "resume" if exists else "gone"
-        name = BASE_NAME if folder == BASE else os.path.basename(folder)
+        name = (run or {}).get("name") or (BASE_NAME if folder == BASE else os.path.basename(folder))
         mark = GLYPH.get(run.get("state"), " ") if run else fg(ORANGE) + "▸" + OFF if action == "open" else \
             FAINT + "×" + OFF if action == "gone" else " "
         if found:
@@ -675,7 +682,7 @@ def cmd_latest(acct, folder):
 
 
 def cmd_stale(days):
-    busy = {os.path.realpath(r.get("cwd") or "/") for _, r in running_sessions()}
+    busy = {os.path.realpath(r.get("cwd") or "/") for _, r in open_sessions() if r.get("active")}
     for acct in NAMES:
         for p in sorted(glob.glob(glob.escape(SCRATCH[acct]) + "/*/")):
             p = p.rstrip("/")
@@ -728,8 +735,10 @@ def shells_away():
 
 def cmd_list():
     notes = load_notes()
-    running = running_sessions()
-    busy = {os.path.realpath(r.get("cwd") or HOME) for _, r in running}
+    sessions = open_sessions()
+    # A project with a session in it has that row instead, unless the session is over.
+    busy = {os.path.realpath(r.get("cwd") or HOME) for _, r in sessions if r.get("active")}
+    hidden = 0
     shells = shells_away()
     rows_all, rows_short = [], []
     counts = {"blocked": 0, "working": 0, "done": 0, "idle": 0}
@@ -739,22 +748,24 @@ def cmd_list():
         if keep:
             rows_short.append(row)
 
-    # Running sessions: account, state, name, age, Claude's last line.
-    for acct, r in running:
+    # Sessions: account, state, name, when last used, Claude's last line.
+    for acct, r in sessions:
         cwd = r.get("cwd") or HOME
         name = r.get("name") or r["id"]
         st = r.get("state", "?")
-        counts[st] = counts.get(st, 0) + 1
+        keep = bool(r.get("active")) or time.time() - r["used"] < DONE_DAYS * 86400
+        hidden += not keep
+        counts[st] = counts.get(st, 0) + keep
         quiet = st in ("done", "idle")
         nm = name[:24]
         look = fg("#a89984", "3;") if quiet else (BOLD + TEXT if st == "blocked" else TEXT)
-        when = age((r.get("startedAt") or 0) / 1000)
+        when = age(r["used"])
         beside = fg("#89b482") + shells[r["id"]] + OFF + "  " if r["id"] in shells else ""
         disp = "%s %s %s%s%s%s%s%4s%s  %s%s%s%s" % (
             tag(acct), GLYPH.get(st, "?"), look, nm, OFF, pad(nm, 25),
             DIM, when, OFF,
             beside, FAINT if quiet else DIM, r["line"], OFF)
-        emit("attach\t%s\t%s\t%s\t%s\t%s\t%s" % (acct, r["id"], disp, cwd, name, r.get("sessionId", "")))
+        emit("attach\t%s\t%s\t%s\t%s\t%s\t%s" % (acct, r["id"], disp, cwd, name, r.get("sessionId", "")), keep)
 
     # A new scratchpad, then the scratchpads you have.
     first = NAMES[0]
@@ -810,7 +821,6 @@ def cmd_list():
         if not ignored & set(real.split("/")):
             add(real)
 
-    hidden = 0
     projects.sort(key=lambda t: (not t[0], -t[1]))
     for pinned, when, path, note in projects:
         acct = account(path)
@@ -834,7 +844,7 @@ def cmd_list():
         emit(project_row(path, dot, dirs, name, extra, when, acct, desc), keep)
 
     if hidden:
-        rows_short.append("more\t-\t-\t  %s… %d more: paused, reference or long untouched · type to search, or ctrl-a%s\t\t\t" % (
+        rows_short.append("more\t-\t-\t  %s… %d more: finished, paused, reference or long untouched · type to search, or ctrl-a%s\t\t\t" % (
             FAINT, hidden, OFF))
 
     nproj = len(projects) + len(scratches)
@@ -843,7 +853,7 @@ def cmd_list():
     bits += ["%d done" % counts["done"]] if counts["done"] else []
     bits += ["%d not started" % counts["idle"]] if counts["idle"] else []
     bits += ["%d projects" % nproj]
-    label = " hq · " + " · ".join(bits) + " "
+    label = " hq · INDEX · " + " · ".join(bits) + " "
 
     write(CACHE + "/all", "\n".join(rows_all) + "\n")
     write(CACHE + "/short", "\n".join(rows_short) + "\n")
@@ -999,9 +1009,9 @@ def preview(action, acct, target, cwd, sid):
     elif action == "new":
         preview_project(acct, target, width)
     elif action == "more":
-        print(wrap("Projects left out of the short list: ones not touched in %d days, or in %d days if your notes "
+        print(wrap("Left out of the short list: sessions finished more than %d days ago, and projects not touched in %d days, or in %d days if your notes "
                    "call them paused, reference, maintain or snapshot. Typing a search looks through everything; "
-                   "ctrl-a (or enter here) shows them all." % (LOOSE_DAYS, QUIET_DAYS), width - 4, 10))
+                   "ctrl-a (or enter here) shows them all." % (DONE_DAYS, LOOSE_DAYS, QUIET_DAYS), width - 4, 10))
     elif action == "scratch":
         print(fg(ORANGE, "1;") + "A new scratchpad" + OFF + "\n")
         print(wrap("Asks for a short name (enter skips it), then starts a session in a new folder of its own: "
