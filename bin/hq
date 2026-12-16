@@ -267,7 +267,7 @@ shells_of() {  # shells_of OWNER: from now on the control window is this one's
   [[ -n ${TMUX_PANE:-} && $was != "$1" ]] || return 0
   put_away "$was"
   tmux set-option -w -t "$CONTROL" @hq_owner "$1"
-  bring_back "$1" '#{!:#{@hq_hide}}'
+  bring_back "$1" '#{?@hq_hide,0,1}'
   tmux select-pane -t "$(main_pane)"
 }
 

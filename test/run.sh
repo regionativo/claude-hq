@@ -98,6 +98,7 @@ ok "another session hides them, still running" '[[ $(shown) == "$main " && $(awa
 ok "the picker says what runs there"     '"$hq" _refresh x | plain | grep "^attach	me	$one	" | grep -q "\$ sleep"'
 show "$one"
 ok "coming back restores them as they were" '[[ $(shown) == "$before" && $(t display-message -p -t $w "#{window_layout}") == "$layout" ]]'
+(( fail )) && echo "      before: $before$layout; now: $(shown)$(t display-message -p -t $w '#{window_layout}'); away: $(away)"
 ok "and leaves nothing behind"           '! t has-session -t =hq-shells 2>/dev/null'
 t respawn-pane -k -t "$main" "$hq" home
 ok "the picker has the window to itself" 'until_ok "[[ \"\$(shown)\" == \"$main \" ]]"'
