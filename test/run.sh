@@ -96,12 +96,12 @@ above=$(t split-window -b -h -l 40 -t "$main" -P -F '#{pane_id}' "sleep 300")
 before=$(shown) layout=$(places)
 show "$two"
 ok "another session hides them, still running" '[[ $(shown) == "$main " && $(away | grep -c "^$one ") == 2 && $(t display-message -p -t "$above" "#{pane_dead}") == 0 ]]'
-ok "the picker says what runs there"     '"$hq" _refresh x | plain | grep "^attach	me	$one	" | grep -q "\$ sleep"'
+ok "the INDEX says what runs there"     '"$hq" _refresh x | plain | grep "^attach	me	$one	" | grep -q "\$ sleep"'
 show "$one"
 ok "coming back restores them as they were" '[[ $(shown) == "$before" && $(places) == "$layout" ]]'
 ok "and leaves nothing behind"           '! t has-session -t =hq-shells 2>/dev/null'
 t respawn-pane -k -t "$main" "$hq" home
-ok "the picker has the window to itself" 'until_ok "[[ \"\$(shown)\" == \"$main \" ]]"'
+ok "the INDEX has the window to itself" 'until_ok "[[ \"\$(shown)\" == \"$main \" ]]"'
 show "$one"
 ok "and they return from there too"      '[[ $(shown) == "$before" ]]'
 "$hq" shell "$main"; show "$two"; show "$one"
@@ -130,7 +130,7 @@ over 9
 ok "an old one only when you search"     '! grep -q "^attach	me	$two	" "$HOME/short" && grep -q "^attach	me	$two	" "$HOME/all"'
 t kill-pane -t "$above"; t set-environment -gu FAKE_ATTACH; unset FAKE_ATTACH
 
-# opened from the picker, in place, the pane's folder has to follow
+# opened from the INDEX, in place, the pane's folder has to follow
 "$hq" new ~/desk >/dev/null 2>&1
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 t send-keys -t "$main" -l "$HOME/code/apps"; sleep 1; t send-keys -t "$main" Enter
@@ -153,5 +153,5 @@ lib() { HQ_ACCOUNTS=$'me\t'"$HOME/.claude"$'\t#7daea3\t'"$HOME/code/scratch"$'\t
 lib index
 ok "search finds what was said, in the moved folder" 'lib search "FLIBBERTIGIBBET codeword" | grep -q "^attach	me	$sid	.*	$new	"'
 ok "every word has to match"             '[[ -z $(lib search "codeword zebra") ]]'
-ok "the index is private"                '[[ $(ls -l ~/.cache/hq/search.json) == -rw-------* ]]'
+ok "the search data is private"          '[[ $(ls -l ~/.cache/hq/search.json) == -rw-------* ]]'
 exit $fail

@@ -3,7 +3,7 @@
 # hq: a project-first control center for Claude Code, in tmux
 #
 #   hq                   open the hq tmux session (built if needed)
-#   hq pick              the picker as a popup over whatever you are doing
+#   hq pick              the INDEX as a popup over whatever you are doing
 #   hq new [DIR]         start a background session in DIR (default: here)
 #   hq scratch [NAME]    start a scratchpad: a session in a new folder of its own
 #   hq promote [DIR]     turn a scratchpad into a project: move it, git init,
@@ -17,7 +17,7 @@
 #   hq hooks remove      take them out again
 #   hq doctor            check dependencies, accounts and hooks
 #
-# In the picker:
+# In the INDEX:
 #   enter    open the session / start one     ctrl-s  search past conversations
 #   ctrl-p   new scratchpad, named after      ctrl-o  promote a scratchpad
 #            what you typed                   ctrl-t  start on the next account
@@ -25,7 +25,7 @@
 #   ctrl-a   show every project               ctrl-d  clear a finished one
 #   ctrl-r   refresh
 # Type a folder path that isn't listed and press enter to start a session there.
-# Inside a session, ctrl-z leaves it running and brings the picker back.
+# Inside a session, ctrl-z leaves it running and brings the INDEX back.
 # Panes you split beside a session belong to it: they leave and return with it.
 #
 # Config: ~/.config/hq/config (see config.example).
@@ -154,7 +154,7 @@ start_in_pane() {  # start_in_pane DIR ARGS...: run hq ARGS in the control pane,
 # clears the title when it exits.
 keep_title() { if [[ -n ${TMUX_PANE:-} ]]; then tmux select-pane -t "$TMUX_PANE" -T hq; fi; }
 
-IDLE_LABEL="#[fg=$MUTED] hq #[default]"
+IDLE_LABEL="#[fg=$MUTED] hq · INDEX #[default]"
 set_label() { if [[ -n ${TMUX_PANE:-} ]]; then tmux set-option -p -t "$TMUX_PANE" @hq_label "$1"; fi; }
 
 # The control pane's label, the waiting badge on its tab, and the waiting
@@ -206,10 +206,11 @@ show_in_control() {  # show_in_control DIR ARGS...
 
 # --- shells beside a session --------------------------------------------------
 # Every other pane in the control window belongs to the session open in it, or to
-# the picker. The window's @hq_owner says which. When another takes over, they
+# the INDEX. The window's @hq_owner says which. When another takes over, they
 # move, still running, to the tmux session $SHELLS, in windows named after their
 # owner, and come back with it.
 
+# "picker" is the INDEX: its name in windows that already exist.
 owner() { local o; o=$(tmux show-options -w -t "$CONTROL" -qv @hq_owner 2>/dev/null); echo "${o:-picker}"; }
 
 shells_shown() {  # "INDEX PANE" of each, INDEX counted from the control pane
@@ -589,10 +590,10 @@ search() {  # search MODE [QUERY]: returns 130 when left with esc
   return 0
 }
 
-# --- picker -----------------------------------------------------------------
+# --- INDEX ------------------------------------------------------------------
 
 # shellcheck disable=SC2155  # these only hold text; nothing can fail
-choose() {  # choose MODE: the picker. Returns 130 when closed with esc.
+choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
   local mode=$1 out query key sel action acct target cwd name sid d
   local keys='enter open · ^p scratchpad · ^s search conversations · ^o promote · ^x stop · ^d clear · ^a all · ^r refresh'
   local hint_t="change-footer:only one account is set up (see $(tilde "$HQ_CONFIG"))"
@@ -609,7 +610,7 @@ choose() {  # choose MODE: the picker. Returns 130 when closed with esc.
   local by_query="[ -n {q} ] && echo 'reload-sync(cat $qc/all)' || echo 'reload-sync(cat $qc/short)'"
   local on_enter="[ {1} = more ] && echo 'reload-sync(cat $qc/all)' || echo accept"
   # Full screen: the preview goes under the list, the counts in tmux's label.
-  local frame=(--border top --border-label ' hq ') where='right,45%,wrap,border-left'
+  local frame=(--border top --border-label ' hq · INDEX ') where='right,45%,wrap,border-left'
   local on_load="transform-border-label(cat $qc/label)"
   if [[ $mode == here && -n ${TMUX_PANE:-} ]]; then
     frame=(--border none) where='down,55%,wrap,border-top'
@@ -652,7 +653,7 @@ choose() {  # choose MODE: the picker. Returns 130 when closed with esc.
   [[ $key == ctrl-t ]] && acct=$(next_acct "$acct")
   if [[ $key == ctrl-o ]]; then promote "$mode" "$cwd"; return 0; fi
   if [[ $key == alt-enter && $action == attach && -n ${TMUX:-} ]]; then
-    # tmux shows one popup at a time, so this opens once the picker has closed.
+    # tmux shows one popup at a time, so this opens once the INDEX has closed.
     tmux run-shell -b "sleep 0.2; $(printf '%q ' "$SELF" _popup "$(tmux display-message -p '#{client_tty}')" "$acct" "$target" "$name")"
     return 0
   fi
@@ -664,7 +665,7 @@ choose() {  # choose MODE: the picker. Returns 130 when closed with esc.
   return 0
 }
 
-home() {  # the control pane: the picker, then the session you chose, then the picker
+home() {  # the control pane: the INDEX, then the session you chose, then the INDEX
   if [[ -n ${TMUX_PANE:-} ]]; then
     tmux set-option -p -t "$TMUX_PANE" @hq_main 1
     tmux set-option -p -t "$TMUX_PANE" -u @hq_sid   # left over if a session was open here
@@ -682,7 +683,7 @@ home() {  # the control pane: the picker, then the session you chose, then the p
     clear
     choose here
     if (( $? == 130 )); then
-      printf '\nPicker closed. Enter brings it back; ctrl-c leaves a shell here.\n'
+      printf '\nINDEX closed. Enter brings it back; ctrl-c leaves a shell here.\n'
       read -r _ || break
     fi
   done

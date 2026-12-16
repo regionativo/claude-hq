@@ -1,6 +1,6 @@
 """hqlib.py: the data side of hq. Python 3.9+, standard library only.
 
-    list                  build the picker's rows: CACHE/all (every row),
+    list                  build the INDEX's rows: CACHE/all (every row),
                           CACHE/short (the default view) and CACHE/label (the
                           counts); prints CACHE/short. Tab-separated rows:
                           ACTION ACCOUNT TARGET DISPLAY CWD NAME SESSION_ID
@@ -853,7 +853,7 @@ def cmd_list():
     bits += ["%d done" % counts["done"]] if counts["done"] else []
     bits += ["%d not started" % counts["idle"]] if counts["idle"] else []
     bits += ["%d projects" % nproj]
-    label = " hq · " + " · ".join(bits) + " "
+    label = " hq · INDEX · " + " · ".join(bits) + " "
 
     write(CACHE + "/all", "\n".join(rows_all) + "\n")
     write(CACHE + "/short", "\n".join(rows_short) + "\n")
