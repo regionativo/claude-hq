@@ -638,6 +638,11 @@ def cmd_status():
         live = r.get("active") and hook in ("working", "waiting", "permission")
         state = hook if live else {"blocked": "idle", "idle": "idle", "done": "done"}.get(r.get("state"), r.get("state") or "idle")
         since = mtime(f) if live else (r.get("startedAt") or 0) / 1000
+        if state == "done":   # as in the INDEX, a finished session goes after a few days
+            logs = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[r["acct"]], r.get("sessionId")))
+            since = max([since] + [mtime(l) for l in logs])
+            if since < time.time() - DONE_DAYS * 86400:
+                continue
         asks = live and hook != "working"
         rows.append({"acct": r["acct"], "color": ACCT[r["acct"]], "id": r["id"], "sessionId": r.get("sessionId"),
                      "name": r.get("name") or r["id"], "cwd": r.get("cwd") or "", "state": state, "since": since,
