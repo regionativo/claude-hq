@@ -69,7 +69,12 @@ hook UserPromptSubmit; hook Stop
 ok "a finished turn shows in the badge"  'until_ok "[[ \$(count) == 1 ]]" && [[ $(t show-options -gqv @hq_waiting) == *"my-idea"* ]]'
 hook Notification "Claude needs your permission to use Bash"
 ok "a permission prompt is marked"       'until_ok "[[ \$(t show-options -gqv @hq_waiting) == *!* ]]"'
+status() { "$hq" status | python3 -c 'import json,sys; d=json.load(sys.stdin); s=[x for x in d["sessions"] if x["sessionId"]==sys.argv[1]][0]; print(s["state"], s["needsYou"], d["permission"], d["waiting"], d["working"])' "$sid"; }
+ok "status says it needs you, by kind"   '[[ $(status) == "permission True 1 0 0" ]]'
+"$hq" seen "$id" >/dev/null
+ok "and not once you have looked"        '[[ $(status) == "permission False 0 0 0" ]]'
 hook PostToolUse
+ok "status counts a working session"     '[[ $(status) == "working False 0 0 1" ]]'
 ok "carrying on clears it"               'until_ok "[[ -z \$(count) ]]"'
 echo '{"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}' > "$HOME/.claude/settings.json"
 cp "$HOME/.claude/settings.json" "$HOME/before.json"

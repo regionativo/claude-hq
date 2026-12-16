@@ -15,6 +15,7 @@
     badge                 refresh the waiting badge and names in tmux
     waiting [ID]          the session waiting on you the longest (or that one)
     seen ID               you have looked at this session
+    status                every open session, as JSON, for a status bar
     hooks install|remove|check ACCOUNT [HOOK]
     note DIR TEXT         add a project to HQ_NOTES
 
@@ -621,6 +622,34 @@ def cmd_waiting(want=""):
         print("\t".join((r["acct"], r["id"], r.get("name") or r["id"])))
 
 
+def cmd_status():
+    """Every session you have open, as JSON for a status bar: what it is doing, since when, and
+    whether it needs you (waiting, and you haven't looked). Reads what the hooks wrote."""
+    shown = on_screen()
+    rows = []
+    for r in background(agents()):
+        if not (r.get("active") or r.get("state") == "done"):
+            continue
+        f = "%s/%s" % (STATE, r.get("sessionId"))
+        try:
+            hook = open(f).read().strip()
+        except OSError:
+            hook = ""
+        live = r.get("active") and hook in ("working", "waiting", "permission")
+        state = hook if live else {"blocked": "idle", "idle": "idle", "done": "done"}.get(r.get("state"), r.get("state") or "idle")
+        since = mtime(f) if live else (r.get("startedAt") or 0) / 1000
+        asks = live and hook != "working"
+        rows.append({"acct": r["acct"], "color": ACCT[r["acct"]], "id": r["id"], "sessionId": r.get("sessionId"),
+                     "name": r.get("name") or r["id"], "cwd": r.get("cwd") or "", "state": state, "since": since,
+                     "needsYou": bool(asks and since > mtime(f + ".seen") and r["id"] not in shown),
+                     "onScreen": r["id"] in shown})
+    # What waits on you comes first, the one that has waited longest on top; then the rest, newest first.
+    rows.sort(key=lambda r: (0, r["since"]) if r["needsYou"] else (1, -r["since"]))
+    count = lambda state: sum(1 for r in rows if r["needsYou"] and r["state"] == state)
+    print(json.dumps({"accounts": len(NAMES), "permission": count("permission"), "waiting": count("waiting"),
+                      "working": sum(1 for r in rows if r["state"] == "working"), "sessions": rows}))
+
+
 EVENTS = ("UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd")
 
 
@@ -1035,7 +1064,7 @@ def main():
         cmd_stale(float(args[0]))
     else:
         {"list": cmd_list, "ids": cmd_ids, "latest": cmd_latest, "index": cmd_index, "badge": cmd_badge,
-         "waiting": cmd_waiting, "seen": cmd_seen, "hooks": cmd_hooks, "note": cmd_note}[cmd](*args)
+         "waiting": cmd_waiting, "seen": cmd_seen, "status": cmd_status, "hooks": cmd_hooks, "note": cmd_note}[cmd](*args)
 
 
 if __name__ == "__main__":

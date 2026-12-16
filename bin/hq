@@ -11,6 +11,8 @@
 #   hq scratch --clean   pick scratchpads untouched for 30+ days to trash
 #   hq search [WORDS]    search what was said in past conversations; reopen one
 #   hq next              open the session that has waited on you the longest
+#   hq status            every open session as JSON, for a status bar
+#   hq seen ID           you have looked at that session: it stops waiting on you
 #   hq shell             show or hide the shells beside the open session
 #   hq stop ACCOUNT ID   stop a background session (its conversation is kept)
 #   hq hooks install     add the Claude Code hooks behind the waiting badges
@@ -742,6 +744,8 @@ case $cmd in
   hooks)    hooks "$@" ;;
   doctor)   doctor ;;
   badge)    lib badge ;;
+  status)   lib status ;;
+  seen)     lib seen "${1:?session id}" ;;
   version|--version) echo "hq $HQ_VERSION" ;;
   _refresh) lib list >/dev/null; if [[ -n ${1:-} ]]; then cat "$CACHE/all"; else cat "$CACHE/short"; fi ;;
   _rm)      remove_session "${1:?}" "${2:?}" ;;
