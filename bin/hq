@@ -663,7 +663,10 @@ choose() {  # choose MODE: the picker. Returns 130 when closed with esc.
 }
 
 home() {  # the control pane: the picker, then the session you chose, then the picker
-  if [[ -n ${TMUX_PANE:-} ]]; then tmux set-option -p -t "$TMUX_PANE" @hq_main 1; fi
+  if [[ -n ${TMUX_PANE:-} ]]; then
+    tmux set-option -p -t "$TMUX_PANE" @hq_main 1
+    tmux set-option -p -t "$TMUX_PANE" -u @hq_sid   # left over if a session was open here
+  fi
   keep_title
   tag_control
   case ${1:-} in

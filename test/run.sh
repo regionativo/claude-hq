@@ -86,7 +86,7 @@ w=hq:control
 shown() { t list-panes -t $w -F '#{pane_id}' | tr '\n' ' '; }
 away() { t list-panes -s -t =hq-shells -F '#{window_name} #{pane_id}' 2>/dev/null; }
 main=$(t list-panes -t $w -f '#{@hq_main}' -F '#{pane_id}')
-show() { t respawn-pane -k -c "$HOME/desk" -t "$main" "$hq" home attach me "$1" x; until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $1 ]]"; }
+show() { t set-option -p -t "$main" -u @hq_sid; t respawn-pane -k -c "$HOME/desk" -t "$main" "$hq" home attach me "$1" x; until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $1 ]]"; }
 show "$one"
 "$hq" shell "$main"
 first=$(t list-panes -t $w -F '#{pane_id}' | tail -1)
