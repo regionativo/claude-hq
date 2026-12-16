@@ -84,6 +84,7 @@ t set-environment -g FAKE_ATTACH 100; export FAKE_ATTACH=100
 read -r one two < <(python3 -c 'import json,sys; print(*[r["id"] for r in json.load(open(sys.argv[1]))[-2:]])' "$HOME/.claude/fake-agents.json")
 w=hq:control
 shown() { t list-panes -t $w -F '#{pane_id}' | tr '\n' ' '; }
+places() { t list-panes -t $w -F '#{pane_id} #{pane_left},#{pane_top} #{pane_width}x#{pane_height}'; }
 away() { t list-panes -s -t =hq-shells -F '#{window_name} #{pane_id}' 2>/dev/null; }
 main=$(t list-panes -t $w -f '#{@hq_main}' -F '#{pane_id}')
 show() { t set-option -p -t "$main" -u @hq_sid; t respawn-pane -k -c "$HOME/desk" -t "$main" "$hq" home attach me "$1" x; until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $1 ]]"; }
@@ -92,13 +93,12 @@ show "$one"
 first=$(t list-panes -t $w -F '#{pane_id}' | tail -1)
 ok "the shell key opens one in the session's folder" '[[ $first != "$main" && $(t display-message -p -t "$first" "#{pane_current_path}") == "$HOME/desk" ]]'
 above=$(t split-window -b -h -l 40 -t "$main" -P -F '#{pane_id}' "sleep 300")
-before=$(shown) layout=$(t display-message -p -t $w '#{window_layout}')
+before=$(shown) layout=$(places)
 show "$two"
 ok "another session hides them, still running" '[[ $(shown) == "$main " && $(away | grep -c "^$one ") == 2 && $(t display-message -p -t "$above" "#{pane_dead}") == 0 ]]'
 ok "the picker says what runs there"     '"$hq" _refresh x | plain | grep "^attach	me	$one	" | grep -q "\$ sleep"'
 show "$one"
-ok "coming back restores them as they were" '[[ $(shown) == "$before" && $(t display-message -p -t $w "#{window_layout}") == "$layout" ]]'
-(( fail )) && echo "      before: $before$layout; now: $(shown)$(t display-message -p -t $w '#{window_layout}'); away: $(away)"
+ok "coming back restores them as they were" '[[ $(shown) == "$before" && $(places) == "$layout" ]]'
 ok "and leaves nothing behind"           '! t has-session -t =hq-shells 2>/dev/null'
 t respawn-pane -k -t "$main" "$hq" home
 ok "the picker has the window to itself" 'until_ok "[[ \"\$(shown)\" == \"$main \" ]]"'
