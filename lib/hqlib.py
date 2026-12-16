@@ -644,8 +644,11 @@ def cmd_status():
             if since < time.time() - DONE_DAYS * 86400:
                 continue
         asks = live and hook != "working"
+        # What it last said (the question, if it asked one): worth the reading only while it is at work or waiting.
+        line = session_line(r["acct"], r.get("sessionId", "")) if live else ""
         rows.append({"acct": r["acct"], "color": ACCT[r["acct"]], "id": r["id"], "sessionId": r.get("sessionId"),
                      "name": r.get("name") or r["id"], "cwd": r.get("cwd") or "", "state": state, "since": since,
+                     "line": "" if line == NOTHING else line,
                      "needsYou": bool(asks and since > mtime(f + ".seen") and r["id"] not in shown),
                      "onScreen": r["id"] in shown})
     # What waits on you comes first, the one that has waited longest on top; then the rest, newest first.

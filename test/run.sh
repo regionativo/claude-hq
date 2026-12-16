@@ -71,6 +71,9 @@ hook Notification "Claude needs your permission to use Bash"
 ok "a permission prompt is marked"       'until_ok "[[ \$(t show-options -gqv @hq_waiting) == *!* ]]"'
 status() { "$hq" status | python3 -c 'import json,sys; d=json.load(sys.stdin); s=[x for x in d["sessions"] if x["sessionId"]==sys.argv[1]][0]; print(s["state"], s["needsYou"], d["permission"], d["waiting"], d["working"])' "$sid"; }
 ok "status says it needs you, by kind"   '[[ $(status) == "permission True 1 0 0" ]]'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Delete the old branch?"}]}}' > "$talk"
+ok "status says what it last said"       '[[ $("$hq" status | python3 -c "import json,sys; print([x for x in json.load(sys.stdin)[\"sessions\"] if x[\"sessionId\"]==sys.argv[1]][0][\"line\"])" "$sid") == "Delete the old branch?" ]]'
+: > "$talk"
 "$hq" seen "$id" >/dev/null
 ok "and not once you have looked"        '[[ $(status) == "permission False 0 0 0" ]]'
 hook PostToolUse
