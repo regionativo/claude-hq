@@ -6,7 +6,9 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOME="$(cd "$(mktemp -d)" && pwd -P)"; export HOME
 sock="hqtest$$"
 trap 'command tmux -L "$sock" kill-server 2>/dev/null; rm -rf "$HOME"' EXIT
-unset TMUX TMUX_PANE CLAUDE_CONFIG_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME HQ_CONFIG
+unset TMUX TMUX_PANE CLAUDE_CONFIG_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME
+# Inside an hq session these point at your real folders.
+for v in "${!HQ_@}"; do unset "$v"; done
 export CLAUDE_BIN="$root/test/fake-claude" HQ_STATE="$HOME/.local/state/hq"
 hq="$root/bin/hq" fail=0
 t() { command tmux -L "$sock" "$@"; }
