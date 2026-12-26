@@ -87,6 +87,12 @@ def account(path):
     return best
 
 
+def in_scratch(path):
+    """In a scratchpad, or a folder inside one; the folder that holds them all doesn't count."""
+    real = os.path.realpath(path)
+    return any(real.startswith(os.path.realpath(d) + "/") for d in SCRATCH.values())
+
+
 def short(path):
     return "~" + path[len(HOME):] if path == HOME or path.startswith(HOME + "/") else path
 
@@ -785,7 +791,7 @@ def cmd_list():
         if keep:
             rows_short.append(row)
 
-    # Sessions: account, state, name, when last used, Claude's last line.
+    # Sessions: account, state, + for a scratchpad, name, when last used, Claude's last line.
     for acct, r in sessions:
         cwd = r.get("cwd") or HOME
         name = r.get("name") or r["id"]
@@ -798,8 +804,9 @@ def cmd_list():
         look = fg("#a89984", "3;") if quiet else (BOLD + TEXT if st == "blocked" else TEXT)
         when = age(r["used"])
         beside = fg("#89b482") + shells[r["id"]] + OFF + "  " if r["id"] in shells else ""
-        disp = "%s %s %s%s%s%s%s%4s%s  %s%s%s%s" % (
-            tag(acct), GLYPH.get(st, "?"), look, nm, OFF, pad(nm, 25),
+        mark = fg(ORANGE, "1;") + "+" + OFF if in_scratch(cwd) else " "
+        disp = "%s %s %s %s%s%s%s%s%4s%s  %s%s%s%s" % (
+            tag(acct), GLYPH.get(st, "?"), mark, look, nm, OFF, pad(nm, 25),
             DIM, when, OFF,
             beside, FAINT if quiet else DIM, r["line"], OFF)
         emit("attach\t%s\t%s\t%s\t%s\t%s\t%s" % (acct, r["id"], disp, cwd, name, r.get("sessionId", "")), keep)

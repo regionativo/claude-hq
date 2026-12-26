@@ -57,6 +57,7 @@ until_ok "t capture-pane -p -t hq:control | grep -q 'claude ›'"; sleep 1
 talk=$(ls "$HOME"/.claude/projects/*/"$sid.jsonl")
 row() { "$hq" _refresh x | plain | grep "^attach	me	$id	"; }
 ok "every row names its account"         '[[ $(row) == *"	 me   "* ]] && grep -q "	 work  ◦ " "$HOME/list"'
+ok "a scratchpad's session is marked"    '[[ $(row) == *"○ + my-idea "* ]] && "$hq" _refresh x | plain | grep -q "○   lobby "'
 ok "an unused session is not waiting"    '[[ $(row) == *"○ "*"nothing asked yet"* ]] && grep -q "2 not started" ~/.cache/hq/label && ! grep -q waiting ~/.cache/hq/label'
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}' > "$talk"
 ok "one stopped at its first tool call is" '[[ $(row) == *"● "* ]]'
