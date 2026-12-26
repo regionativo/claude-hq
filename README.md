@@ -34,7 +34,7 @@ With [tpm](https://github.com/tmux-plugins/tpm), `set -g @plugin 'regionativo/cl
 
 ## Keys
 
-In the INDEX:
+In the INDEX, where an orange `+` before a session's name means it runs in a scratchpad:
 
 | Key | |
 |---|---|
