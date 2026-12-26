@@ -537,10 +537,10 @@ send_pick() {  # send_pick SRC_DIR: choose a session, open it, paste the text un
   local src=$1 n sel action acct target cwd name
   n=$(wc -l < "$CACHE/send.txt" | tr -d ' ')
   lib list >/dev/null
-  sel=$( { printf 'new\t%s\t-\t+ new scratchpad\t-\t-\t\n' "${ACCT_NAMES[0]}"; grep '^attach' "$CACHE/all"; } |
-    fzf --ansi --delimiter=$'\t' --with-nth=4 --no-sort --layout=reverse --exact --info hidden --prompt 'send to › ' \
+  sel=$( { printf 'new\t%s\t-\t+ new scratchpad\t-\t-\t\n' "${ACCT_NAMES[0]}"; grep '^attach' "$CACHE/all"; } | fzf_rows |
+    fzf "${FZF_ROWS[@]}" --ansi --delimiter=$'\t' --with-nth=4 --no-sort --layout=reverse --exact --info hidden --prompt 'send to › ' \
         --header "$n line(s) from $(tilde "$src"), pasted into the prompt for you to add to") || return 0
-  IFS=$'\t' read -r action acct target _ cwd name _ <<<"$sel"
+  IFS=$'\t' read -r action acct target cwd name _ <<<"$sel"
   if [[ $action == new ]]; then
     new_scratch remote "$acct" "from-$(basename "$src")" >/dev/null || return 1
     target=$START_ID
@@ -560,6 +560,13 @@ send_pick() {  # send_pick SRC_DIR: choose a session, open it, paste the text un
   done
   tmux display-message "hq: the session did not open in time; the text is in $CACHE/send.txt"
 }
+
+# A row of the INDEX can take several lines on screen. In the files each row is one
+# line, with \037 where the screen's lines break; fzf reads rows that end in NUL
+# and prints the chosen one without its DISPLAY field.
+FZF_ROWS=(--read0 --accept-nth '1,2,3,5,6,7')
+fzf_rows() { LC_ALL=C tr '\n\037' '\000\n'; }
+export -f fzf_rows   # for the commands fzf runs, which go through bash
 
 # --- search -----------------------------------------------------------------
 
@@ -612,8 +619,8 @@ choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
   local me; me=$(printf %q "$SELF")
   local on_o="$me _is_scratch {5} && echo 'print(ctrl-o)+accept' || echo 'change-footer:ctrl-o promotes a scratchpad: move to one first'"
   # The short list hides quiet projects; any search looks through all of them.
-  local by_query="[ -n {q} ] && echo 'reload-sync(cat $qc/all)' || echo 'reload-sync(cat $qc/short)'"
-  local on_enter="[ {1} = more ] && echo 'reload-sync(cat $qc/all)' || echo accept"
+  local by_query="[ -n {q} ] && echo 'reload-sync(fzf_rows < $qc/all)' || echo 'reload-sync(fzf_rows < $qc/short)'"
+  local on_enter="[ {1} = more ] && echo 'reload-sync(fzf_rows < $qc/all)' || echo accept"
   # Full screen: the preview goes under the list, the counts in tmux's label.
   local frame=(--border top --border-label ' hq · INDEX ') where='right,45%,wrap,border-left'
   local on_load="transform-border-label(cat $qc/label)"
@@ -621,16 +628,16 @@ choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
     frame=(--border none) where='down,55%,wrap,border-top'
     on_load="execute-silent(tmux set-option -p -t $TMUX_PANE @hq_label \"#[fg=$MUTED]\$(cat $qc/label)#[default]\")"
   fi
-  out=$(lib list | fzf "${FZF_LOOK[@]}" --no-sort --exact --print-query --expect=ctrl-p,ctrl-s,alt-enter \
+  out=$(lib list | fzf_rows | fzf "${FZF_LOOK[@]}" "${FZF_ROWS[@]}" --no-sort --exact --print-query --expect=ctrl-p,ctrl-s,alt-enter \
         --prompt 'claude › ' "${frame[@]}" --info hidden --footer "$keys" \
         --ghost 'search sessions and projects, or ctrl-p for a scratchpad' \
         --bind "load:$on_load" --bind "focus:change-footer($keys)" \
         --bind "change:transform:$by_query" --bind "enter:transform:$on_enter" \
-        --bind "ctrl-a:reload-sync(cat $qc/all)" \
+        --bind "ctrl-a:reload-sync(fzf_rows < $qc/all)" \
         --bind "ctrl-t:transform:$on_t" --bind "ctrl-o:transform:$on_o" \
-        --bind "ctrl-x:execute-silent($me stop {2} {3})+reload($me _refresh {q})" \
-        --bind "ctrl-d:execute-silent($me _rm {2} {3})+reload($me _refresh {q})" \
-        --bind "ctrl-r:reload($me _refresh {q})" --bind 'tab:down,btab:up' \
+        --bind "ctrl-x:execute-silent($me stop {2} {3})+reload($me _refresh {q} | fzf_rows)" \
+        --bind "ctrl-d:execute-silent($me _rm {2} {3})+reload($me _refresh {q} | fzf_rows)" \
+        --bind "ctrl-r:reload($me _refresh {q} | fzf_rows)" --bind 'tab:down,btab:up' \
         --preview "$PYLIB preview {1} {2} {3} {5} {7}" --preview-window "$where")
   (( $? == 130 )) && return 130
   # The query; the --expect key, or empty; "ctrl-t"/"ctrl-o" if its binding
@@ -653,7 +660,7 @@ choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
     [[ -n $query && -d $d ]] || return 0
     action=new target=$(cd "$d" && pwd) acct=$(account_for "$target")
   else
-    IFS=$'\t' read -r action acct target _ cwd name sid <<<"$sel"
+    IFS=$'\t' read -r action acct target cwd name sid <<<"$sel"
   fi
   [[ $key == ctrl-t ]] && acct=$(next_acct "$acct")
   if [[ $key == ctrl-o ]]; then promote "$mode" "$cwd"; return 0; fi

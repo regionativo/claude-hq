@@ -4,6 +4,7 @@
                           CACHE/short (the default view) and CACHE/label (the
                           counts); prints CACHE/short. Tab-separated rows:
                           ACTION ACCOUNT TARGET DISPLAY CWD NAME SESSION_ID
+                          (BREAK in DISPLAY starts a new line on screen)
     preview ACTION ACCOUNT TARGET CWD SESSION_ID
     agents                every account's sessions, as JSON
     ids ACCOUNT DIR       ids of the background sessions in a folder
@@ -200,7 +201,7 @@ def open_sessions():
     for r in rows:
         logs = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[r["acct"]], r.get("sessionId")))
         r["used"] = max([(r.get("startedAt") or 0) / 1000] + [mtime(f) for f in logs])
-        r["line"] = session_line(r["acct"], r.get("sessionId", ""))
+        r["asked"], r["line"] = session_lines(r["acct"], r.get("sessionId", ""), r.get("state") != "done")
         # Claude calls a session "blocked" from the moment it opens, when all it
         # needs is a first prompt. That isn't waiting on you.
         if r.get("state") == "blocked" and r["line"] == NOTHING:
@@ -292,30 +293,41 @@ def one_line(text, limit=200):
 NOTHING = "nothing asked yet"
 
 
-def session_line(acct, sid):
-    """Claude's last line in a session, or NOTHING if it was opened and never used."""
+def session_lines(acct, sid, both=False):
+    """(what you last asked, Claude's last line since) of a session. Either can be empty;
+    the second is NOTHING if the session was opened and never used. The first can sit much
+    further back: "both" says to go and look for it."""
     if not sid:
-        return ""
+        return "", ""
     hits = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[acct], sid))
     if not hits:
-        return NOTHING   # Claude writes the transcript at the first prompt
+        return "", NOTHING   # Claude writes the transcript at the first prompt
     try:
         # Transcripts carry tool output and screenshots, so the last words can
         # sit a few MB back; widen the window until they turn up.
         for nbytes in (400000, 4000000):
             user, claude = exchange(hits[0], nbytes=nbytes)
-            if user or claude:
+            if user or (claude and not both):
                 break
         # A turn can start with a command and hold only tool calls so far.
         used = user or claude or os.path.getsize(hits[0]) > nbytes or \
             any(re.search(r'"type":\s*"assistant"', l) for l in tail_lines(hits[0], nbytes))
     except OSError:
+        return "", ""
+    asked = re.sub(r"\s+", " ", user or "").strip()[:300]
+    return asked, one_line(claude) if claude else "" if used else NOTHING
+
+
+def branch(path):
+    """The git branch checked out in a folder, read without running git; "" outside a repo's top folder."""
+    git = path + "/.git"
+    try:
+        if os.path.isfile(git):   # a worktree
+            git = os.path.join(path, open(git, encoding="utf-8").read().partition("gitdir:")[2].strip())
+        ref = open(git + "/HEAD", encoding="utf-8").read().strip()
+    except (OSError, ValueError):
         return ""
-    if claude:
-        return one_line(claude)
-    if user:
-        return "you: " + one_line(user)
-    return "" if used else NOTHING
+    return ref[len("ref: refs/heads/"):] if ref.startswith("ref: refs/heads/") else ref[:8]
 
 
 # --- search -----------------------------------------------------------------
@@ -670,7 +682,8 @@ def cmd_status():
                 continue
         asks = live and hook != "working"
         # What it last said (the question, if it asked one): worth the reading only while it is at work or waiting.
-        line = session_line(r["acct"], r.get("sessionId", "")) if live else ""
+        asked, line = session_lines(r["acct"], r.get("sessionId", "")) if live else ("", "")
+        line = line or (asked and "you: " + one_line(asked))
         rows.append({"acct": r["acct"], "color": ACCT[r["acct"]], "id": r["id"], "sessionId": r.get("sessionId"),
                      "name": r.get("name") or r["id"], "cwd": r.get("cwd") or "", "state": state, "since": since,
                      "line": "" if line == NOTHING else line,
@@ -782,6 +795,7 @@ def repos(root, depth=5):
             yield from repos(e.path, depth - 1)
 
 
+BREAK = "\x1f"   # a line break inside a row: bin/hq turns it into one for fzf
 SHELL_NAMES = ("sh", "bash", "zsh", "fish", "ksh", "dash", "nu", "tcsh")
 
 
@@ -810,7 +824,11 @@ def cmd_list():
         if keep:
             rows_short.append(row)
 
-    # Sessions: account, state, + for a scratchpad, name, when last used, Claude's last line.
+    # Sessions. First line: account, state, + for a scratchpad, name, when last used, folder,
+    # branch, shells. Below it, what you last asked (not once it is done) and Claude's last line.
+    indent = " " * ((WIDE + 2 if WIDE else 1) + 5)
+    said = lambda who, colour, text, look: BREAK + indent + fg(colour) + who.ljust(8) + OFF + look + text + OFF
+    listed = []
     for acct, r in sessions:
         cwd = r.get("cwd") or HOME
         name = r.get("name") or r["id"]
@@ -819,15 +837,26 @@ def cmd_list():
         hidden += not keep
         counts[st] = counts.get(st, 0) + keep
         quiet = st in ("done", "idle")
-        nm = name[:24]
-        look = fg("#a89984", "3;") if quiet else (BOLD + TEXT if st == "blocked" else TEXT)
-        when = age(r["used"])
-        beside = fg("#89b482") + shells[r["id"]] + OFF + "  " if r["id"] in shells else ""
+        nm = name[:32]
+        look = fg("#a89984", "3;") if quiet else BOLD + TEXT
+        repo, _, tree = cwd.partition("/.claude/worktrees/")   # the branch says which worktree
+        on = branch(cwd) or tree
+        where = [FAINT + short(repo) + OFF]
+        where += [fg("#7daea3") + on + OFF] if on not in ("", "main", "master") else []
+        where += [fg("#89b482") + shells[r["id"]] + OFF] if r["id"] in shells else []
+        where += [DIM + NOTHING + OFF] if r["line"] == NOTHING else []
         mark = fg(ORANGE, "1;") + "+" + OFF if in_scratch(cwd) else " "
-        disp = "%s %s %s %s%s%s%s%s%4s%s  %s%s%s%s" % (
-            tag(acct), GLYPH.get(st, "?"), mark, look, nm, OFF, pad(nm, 25),
-            DIM, when, OFF,
-            beside, FAINT if quiet else DIM, r["line"], OFF)
+        disp = "%s %s %s %s%s%s%s%s%4s%s  %s" % (
+            tag(acct), GLYPH.get(st, "?"), mark, look, nm, OFF, pad(nm, 33),
+            DIM, age(r["used"]), OFF, (FAINT + " · " + OFF).join(where))
+        if r["asked"] and st != "done":
+            disp += said("you", "#89b482", r["asked"], DIM)
+        if r["line"] not in ("", NOTHING):
+            disp += said("claude", "#d8a657", r["line"], TEXT if st == "blocked" else DIM)
+        listed.append((acct, r, disp, cwd, name, keep))
+    last = max([i for i, row in enumerate(listed) if row[-1]], default=-1)
+    for i, (acct, r, disp, cwd, name, keep) in enumerate(listed):
+        disp += BREAK + "\u2800" if i == last else ""   # a blank line fzf doesn't trim
         emit("attach\t%s\t%s\t%s\t%s\t%s\t%s" % (acct, r["id"], disp, cwd, name, r.get("sessionId", "")), keep)
 
     # A new scratchpad, then the scratchpads you have.

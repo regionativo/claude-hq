@@ -34,7 +34,7 @@ With [tpm](https://github.com/tmux-plugins/tpm), `set -g @plugin 'regionativo/cl
 
 ## Keys
 
-In the INDEX, where an orange `+` before a session's name means it runs in a scratchpad:
+In the INDEX, each session shows its folder and git branch, what you last asked and Claude's last line (a finished one leaves out your question). An orange `+` before its name means it runs in a scratchpad.
 
 | Key | |
 |---|---|
