@@ -81,11 +81,22 @@ ok "status says what it last said"       '[[ $("$hq" status | python3 -c "import
 ok "and not once you have looked"        '[[ $(status) == "permission False 0 0 0" ]]'
 hook PostToolUse
 ok "status counts a working session"     '[[ $(status) == "working False 0 0 1" ]]'
+hook Notification "Claude needs your permission"
+ok "a second prompt is announced again"  'until_ok "[[ \$(count) == 1 ]]"'
+hook PostToolUseFailure
+ok "a tool that failed clears it too"    'until_ok "[[ -z \$(count) ]]"'
+hook Notification "Claude needs your permission"; until_ok '[[ $(count) == 1 ]]'
+busy() { python3 -c 'import json,sys; p,s,v=sys.argv[1:]; r=json.load(open(p)); [x.update(status=v) for x in r if x["sessionId"]==s]; json.dump(r,open(p,"w"))' "$HOME/.claude/fake-agents.json" "$sid" "$1"; }
+busy busy; "$hq" badge
+ok "approved, it is working, not asking"  '[[ -z $(count) && $(status) == "working False 0 0 1" ]]'
+busy waiting; "$hq" badge
+ok "still asking, it stays"              '[[ $(count) == 1 && $(status) == "permission True 1 0 0" ]]'
+busy idle; hook PostToolUse
 ok "carrying on clears it"               'until_ok "[[ -z \$(count) ]]"'
 echo '{"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}' > "$HOME/.claude/settings.json"
 cp "$HOME/.claude/settings.json" "$HOME/before.json"
 "$hq" hooks install >/dev/null; "$hq" hooks install >/dev/null
-ok "hooks install once, next to yours"   '[[ $(grep -c hq-hook ~/.claude/settings.json) == 5 ]] && grep -q mine ~/.claude/settings.json'
+ok "hooks install once, next to yours"   '[[ $(grep -c hq-hook ~/.claude/settings.json) == 6 ]] && grep -q mine ~/.claude/settings.json'
 "$hq" hooks remove >/dev/null
 ok "and come out cleanly"                'python3 -c "import json,sys; a,b=(json.load(open(p)) for p in sys.argv[1:]); sys.exit(a!=b)" ~/before.json ~/.claude/settings.json'
 

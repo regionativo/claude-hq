@@ -9,7 +9,9 @@ sid=${BASH_REMATCH[1]}
 event=${BASH_REMATCH[1]}
 dir=${HQ_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/hq}
 case $event in
-  UserPromptSubmit|PostToolUse) now=working ;;
+  # A tool that fails sends only PostToolUseFailure. Miss it and the state stays
+  # "permission", so the next prompt looks like no change and is never announced.
+  UserPromptSubmit|PostToolUse|PostToolUseFailure) now=working ;;
   Stop) now=waiting ;;
   Notification)
     if [[ $input == *'"permission_prompt"'* || $input == *'needs your permission'* ]]; then now=permission; else now=waiting; fi ;;

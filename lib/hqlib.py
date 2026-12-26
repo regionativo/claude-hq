@@ -522,15 +522,23 @@ def mtime(path):
         return 0
 
 
+def hook_state(r):
+    """What the hooks last wrote about a session, or "". No hook runs when you approve a
+    permission prompt, only when the tool ends, so a busy session isn't asking any more."""
+    try:
+        with open("%s/%s" % (STATE, r.get("sessionId"))) as f:
+            what = f.read().strip()
+    except OSError:
+        return ""
+    return "working" if what == "permission" and r.get("status") == "busy" else what
+
+
 def waiting_sessions():
     """Background sessions waiting on you that you haven't looked at, oldest first: [(since, what, row)]."""
     out = []
     for r in background(agents()):
         f = "%s/%s" % (STATE, r.get("sessionId"))
-        try:
-            what = open(f).read().strip()
-        except OSError:
-            continue
+        what = hook_state(r)
         since = mtime(f)
         if r.get("active") and what in ("waiting", "permission") and since > mtime(f + ".seen"):
             out.append((since, what, r))
@@ -637,10 +645,7 @@ def cmd_status():
         if not (r.get("active") or r.get("state") == "done"):
             continue
         f = "%s/%s" % (STATE, r.get("sessionId"))
-        try:
-            hook = open(f).read().strip()
-        except OSError:
-            hook = ""
+        hook = hook_state(r)
         live = r.get("active") and hook in ("working", "waiting", "permission")
         state = hook if live else {"blocked": "idle", "idle": "idle", "done": "done"}.get(r.get("state"), r.get("state") or "idle")
         since = mtime(f) if live else (r.get("startedAt") or 0) / 1000
@@ -664,7 +669,7 @@ def cmd_status():
                       "working": sum(1 for r in rows if r["state"] == "working"), "sessions": rows}))
 
 
-EVENTS = ("UserPromptSubmit", "PostToolUse", "Notification", "Stop", "SessionEnd")
+EVENTS = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "Notification", "Stop", "SessionEnd")
 
 
 def ours(hook):
@@ -695,7 +700,7 @@ def cmd_hooks(action, acct, hook=""):
     if action == "install":
         for e in EVENTS:
             entry = {"hooks": [{"type": "command", "command": shlex.quote(hook)}]}
-            hooks.setdefault(e, []).append(dict(matcher="*", **entry) if e == "PostToolUse" else entry)
+            hooks.setdefault(e, []).append(dict(matcher="*", **entry) if e.startswith("PostToolUse") else entry)
     if not hooks:
         del data["hooks"]
     if data == json.loads(text):

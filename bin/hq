@@ -709,7 +709,7 @@ doctor() {
   for a in "${ACCT_NAMES[@]}"; do
     [[ -d $(config_dir "$a") ]] && check ok "account $a: $(tilde "$(config_dir "$a")")" || check no "account $a: no such folder $(config_dir "$a")"
     claude_as "$a" agents --json >/dev/null 2>&1 && check ok "  background sessions work" || check no "  \`claude agents --json\` failed"
-    lib hooks check "$a" && check ok "  waiting hooks installed" || echo "  - waiting hooks not installed (optional: hq hooks install)"
+    lib hooks check "$a" && check ok "  waiting hooks installed" || echo "  - waiting hooks missing or out of date (optional: hq hooks install)"
   done
   return $ok
 }
