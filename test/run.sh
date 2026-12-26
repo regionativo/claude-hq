@@ -164,8 +164,21 @@ t send-keys -t "$main" -l "$HOME/code/apps"; sleep 1; t send-keys -t "$main" Ent
 ok "the pane is in the session's folder" 'until_ok "[[ \$(t display-message -p -t $main \"#{pane_current_path}\") == $HOME/code/apps ]]"'
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 
-# promote, from a session that is stopped but still listed
 proj="$HOME/.claude/projects"
+# a session's row takes several lines on screen, and still opens
+"$hq" new ~/code/apps/zebra >/dev/null 2>&1; "$hq" new ~/desk >/dev/null 2>&1
+read -r many msid < <(python3 -c 'import json,sys; r=json.load(open(sys.argv[1]))[-1]; print(r["id"], r["sessionId"])' "$HOME/.claude/fake-agents.json")
+printf '%s\n' '{"type":"user","message":{"content":"paint the\nwalrus"}}' '{"type":"assistant","message":{"content":[{"type":"text","text":"Which colour?"}]}}' > "$(ls "$proj"/*/"$msid.jsonl")"
+ok "it says what you asked and the reply" '"$hq" _refresh x | plain | grep "^attach	me	$many	" | tr "\037" "@" | grep -q "@ *you *paint the walrus@ *claude *Which colour?"'
+until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
+t set-environment -g FAKE_ATTACH 100; t respawn-pane -k -t "$main" "$hq" home
+until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1; t send-keys -t "$main" -l walrus; sleep 1
+ok "each on a line of its own"           'until_ok "t capture-pane -p -t $main | grep -A1 \"you  *paint the walrus\" | grep -q \"claude  *Which colour?\""'
+t send-keys -t "$main" Enter
+ok "enter opens that session"            'until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $many ]]"'
+t set-environment -gu FAKE_ATTACH
+
+# promote, from a session that is stopped but still listed
 old="$proj/$(printf %s "$dir" | sed 's/[^A-Za-z0-9]/-/g')"
 echo '{"type":"user","cwd":"'"$dir"'","message":{"content":"the codeword is flibbertigibbet"}}' > "$old/$sid.jsonl"
 "$hq" stop me "$id"
