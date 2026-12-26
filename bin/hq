@@ -313,6 +313,7 @@ attach() {  # attach ACCOUNT ID [NAME]: in this pane, until you leave it
     tmux set-option -p -t "$TMUX_PANE" @hq_sid "$id"
     set_label "#[fg=#171512,bg=$(acct_color "$acct"),bold] ${name//#/##}$tag #[default]"
   fi
+  rm -f "$HQ_STATE/$id.stopped"   # opening it brings it back
   lib seen "$id" &
   claude_as "$acct" attach "$id"; rc=$?
   if [[ -n ${TMUX_PANE:-} ]]; then
@@ -399,12 +400,14 @@ new_session() {  # hq new [DIR]
 stop_session() {  # stop_session ACCOUNT ID
   [[ $2 =~ ^[0-9a-f]+$ ]] || return 0   # not a session row
   claude_as "$1" stop "$2" >/dev/null 2>&1 && close_shells "$2"
+  # Claude goes on calling a session "done" if its turn had ended: remember it was you.
+  (umask 077; mkdir -p "$HQ_STATE" && : > "$HQ_STATE/$2.stopped")
   lib badge &
 }
 remove_session() {  # remove_session ACCOUNT ID: drop a finished one from the list
   [[ $2 =~ ^[0-9a-f]+$ ]] || return 0
   local out
-  if out=$(claude_as "$1" rm "$2" 2>&1); then close_shells "$2"
+  if out=$(claude_as "$1" rm "$2" 2>&1); then close_shells "$2"; rm -f "$HQ_STATE/$2.stopped"
   else tmux display-message "hq: ${out%%$'\n'*}"; fi
   lib badge &
 }

@@ -150,6 +150,11 @@ over 1
 ok "a finished session stays listed"     'grep -q "^attach	me	$two	" "$HOME/short"'
 over 9
 ok "an old one only when you search"     '! grep -q "^attach	me	$two	" "$HOME/short" && grep -q "^attach	me	$two	" "$HOME/all"'
+listed() { "$hq" _refresh x | grep -q "^attach	me	$two	"; }
+"$hq" stop me "$two"; touch -t 202001010000 "$HQ_STATE/$two.stopped"; "$hq" badge
+ok "stopped by you, a finished one goes"  '! listed && ! "$hq" status | grep -q "\"$two\""'
+show "$two"
+ok "and opening it brings it back"       'listed'
 t kill-pane -t "$above"; t set-environment -gu FAKE_ATTACH; unset FAKE_ATTACH
 
 # opened from the INDEX, in place, the pane's folder has to follow

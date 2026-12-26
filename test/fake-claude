@@ -14,7 +14,9 @@ elif a[:1] == ["agents"]:
 elif a[:1] == ["stop"]:
     for r in rows:
         if r["id"] == a[1]:
-            r.pop("pid", None); r["state"] = "stopped"
+            r.pop("pid", None)
+            if r["state"] != "done":   # as Claude does
+                r["state"] = "stopped"
     save()
 elif a[:1] == ["rm"]:
     rows = [r for r in rows if r["id"] != a[1]]; save()

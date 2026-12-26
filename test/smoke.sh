@@ -85,8 +85,8 @@ lib index
 ok "search finds it"                     'lib search marmalade | grep -q "$sid"'
 
 "$hq" stop smoke "$id"
-# Claude goes on calling it "done", so the INDEX still has it; only its process has to end.
 ok "stopping ends its process"           'until_ok 5 "! claude_real agents --json | grep -q $sid"'
+ok "and it leaves the INDEX"             '! "$hq" _refresh x | grep -q "$id"'
 printf 'idea\n' | "$hq" promote "$dir" >/dev/null 2>&1
 new="$tmp/code/idea"
 ok "promote moves the folder"            '[[ -d $new/.git && ! -e $dir ]]'

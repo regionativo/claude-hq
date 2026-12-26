@@ -179,10 +179,24 @@ def background(rows):
     return [r for r in rows if r.get("kind") == "background" and r.get("id")]
 
 
+def is_open(r):
+    """You haven't stopped or cleared it. Claude says "done" both of a session you stopped after
+    its turn ended and of one whose process it ended itself, so hq notes the ones you stopped."""
+    mark = "%s/%s.stopped" % (STATE, r["id"])
+    if r.get("active"):
+        if os.path.exists(mark):   # opened again, outside hq
+            try:
+                os.unlink(mark)
+            except OSError:
+                pass
+        return True
+    return r.get("state") == "done" and not os.path.exists(mark)
+
+
 def open_sessions():
     """The sessions you haven't stopped or cleared. Claude ends the process of one that has
     been finished for a while and leaves it out of its own list ("active"), but it opens as before."""
-    rows = [r for r in background(agents()) if r.get("active") or r.get("state") == "done"]
+    rows = [r for r in background(agents()) if is_open(r)]
     for r in rows:
         logs = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[r["acct"]], r.get("sessionId")))
         r["used"] = max([(r.get("startedAt") or 0) / 1000] + [mtime(f) for f in logs])
@@ -574,7 +588,7 @@ def mark_seen(sid):
 
 def cmd_seen(ident):
     for f in glob.glob("%s/%s*" % (STATE, glob.escape(ident))):
-        if not f.endswith(".seen"):
+        if "." not in os.path.basename(f):
             mark_seen(os.path.basename(f))
     cmd_badge()
 
@@ -621,7 +635,7 @@ def cmd_badge():
                 new.append((r, what))
         week_ago = time.time() - 7 * 86400
         for f in glob.glob(STATE + "/*"):
-            if mtime(f) < week_ago:
+            if mtime(f) < week_ago and not f.endswith(".stopped"):
                 os.unlink(f)
     if (ENV("HQ_NOTIFY") or "on") != "off":
         for r, what in new:
@@ -642,7 +656,7 @@ def cmd_status():
     shown = on_screen()
     rows = []
     for r in background(agents()):
-        if not (r.get("active") or r.get("state") == "done"):
+        if not is_open(r):
             continue
         f = "%s/%s" % (STATE, r.get("sessionId"))
         hook = hook_state(r)
