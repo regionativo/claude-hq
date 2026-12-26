@@ -30,4 +30,4 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck -S warning bin/hq lib/hq-hook hq.tmux install.sh test/run.sh
+      - run: shellcheck -S warning bin/hq lib/hq-hook hq.tmux install.sh test/run.sh test/smoke.sh
