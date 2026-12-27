@@ -66,11 +66,11 @@ talk=$(ls "$HOME"/.claude/projects/*/"$sid.jsonl")
 row() { "$hq" _refresh x | plain | grep "^attach	me	$id	"; }
 ok "every row names its account"         '[[ $(row) == *"	 me   "* ]] && grep -q "	 work  · " "$HOME/list"'
 ok "a scratchpad's session is marked"    '[[ $(row) == *"○ + my-idea "* ]] && "$hq" _refresh x | plain | grep -q "○   lobby "'
-ok "an unused session is not waiting"    '[[ $(row) == *"○ "*"nothing asked yet"* ]] && grep -q "2 not started" ~/.cache/hq/label && ! grep -q "needs* you" ~/.cache/hq/label'
+ok "an unused session is not waiting"    '[[ $(row) == *"○ "* ]] && grep -q "2 not started" ~/.cache/hq/label && ! grep -q "needs* you" ~/.cache/hq/label'
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}' > "$talk"
-ok "one stopped at its first tool call is" '[[ $(row) == *"● "*"needs you"* ]]'
+ok "one stopped at its first tool call is" '[[ $(row) == *"● "* ]]'
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Which one?\n```\nls\n```"}]}}' > "$talk"
-ok "and so is one that asked something"  '[[ $(row) == *"● "*"needs you"* ]] && grep -q "1 needs you" ~/.cache/hq/label'
+ok "and so is one that asked something"  '[[ $(row) == *"● "* ]] && grep -q "1 needs you" ~/.cache/hq/label'
 : > "$talk"
 
 # hooks
@@ -190,9 +190,9 @@ P
 row() { "$hq" _refresh x | plain | grep "^attach	me	$many	" | tr "\037" "@"; }
 log=$(ls "$proj"/*/"$msid.jsonl")
 state working
-ok "a working one says so"               'row | grep -q "◐ .*working@"'
+ok "a working one says so"               'row | grep -qE "◐   lobby .*  now *@"'
 state blocked
-ok "and one that waits for you"          'row | grep -q "● .*needs you@"'
+ok "and one that waits for you"          'row | grep -qE "● .*  now *@"'
 echo '{"type":"assistant","message":{"model":"claude-opus-5-6","usage":{"input_tokens":2,"cache_read_input_tokens":40000,"cache_creation_input_tokens":1500,"output_tokens":9},"content":[{"type":"text","text":"Which colour?"}]}}' >> "$log"
 echo '{"type":"assistant","isSidechain":true,"message":{"usage":{"input_tokens":900000},"content":[]}}' >> "$log"
 ok "it says how much context is left"   'row | grep -q "@.*~/desk .*89% left"'
@@ -210,7 +210,8 @@ under() { short | awk -F'\t' -v id="$1" 'match($4, /(PINNED|RECENT)@/) {h = subs
 z="$HOME/code/apps/zebra" a="$HOME/code/work/acme"
 # the column each folder's branch or context starts at, over all rows: one of each
 at() { short | tr "@" "\n" | cut -f1 | grep -E "^ *~/" | awk -v w="$1" 'i = index($0, w) {print i}' | sort -u | wc -l; }
-ok "they line up in a column"        '[[ $(at left) -eq 1 ]]'
+ok "they line up in a column"            '[[ $(at left) -eq 1 ]]'
+ok "the branch is past the last used"    'short | tr "@" "\n" | cut -f1-4 | awk "/ zebra ─/ {i = index(\$0, \"now\") - index(\$0, \" zebra\")} /apps\/zebra  / && !j {j = match(\$0, /(main|master) *\$/) - index(\$0, \" ~\")} END {exit !(i && j >= i + 5)}"'
 ok "nothing is pinned to begin with"     '[[ $(under "$z") == RECENT ]] && ! short | grep -q PINNED'
 "$hq" pin "$z" >/dev/null; (cd "$HOME/desk" && "$hq" pin >/dev/null)
 ok "a pinned project goes to the top"    '[[ $(under "$z") == PINNED ]] && short | head -2 | grep -q "	$z	"'
@@ -228,7 +229,7 @@ until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 t set-environment -g FAKE_ATTACH 100; t respawn-pane -k -t "$main" "$hq" home
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 t send-keys -t "$main" -l "89%"; sleep 1
-ok "where it is has a line of its own"   'until_ok "t capture-pane -p -t $main | grep -A1 \"● .*needs you\" | grep -q \"~/desk .*89% left\""'
+ok "where it is has a line of its own"   'until_ok "t capture-pane -p -t $main | grep -A1 \"●   lobby\" | grep -q \"~/desk .*89% left\""'
 ok "the pane below has the conversation" 'until_ok "t capture-pane -p -t $main | grep -A9 \"^ *you\" | grep -q \"Which colour?\""'
 t send-keys -t "$main" -l '*'; ok "* pins it"        'until_ok "grep -q /desk\$ $HQ_STATE/pins"'; sleep 1
 t send-keys -t "$main" -l '*'; ok "and unpins it"    'until_ok "! grep -q /desk\$ $HQ_STATE/pins"'; sleep 1
@@ -284,7 +285,7 @@ ok "nor a branch made today, or develop" '! can fresh && ! can develop'
 ok "the INDEX says so in one line"       'short | grep -q "✦ .*tidy up .*2 merged worktrees"'
 g commit --allow-empty -m later; g remote add origin git@github.com:me/zebra.git; g checkout --ignore-other-worktrees open
 HQ_GH="$HOME/gh" lib prs
-ok "the branch, ahead and behind, and its PR" '"$hq" _refresh x | plain | grep "	$z	" | grep -q "open  *↑1 ↓1  *PR #7 draft"'
+ok "the branch, ahead and behind, and its PR" '"$hq" _refresh x | plain | grep "	$z	" | grep -q "open  *↑1 ↓1 · PR #7 draft"'
 g checkout main
 sha=$(git -C "$z" rev-parse squashed)
 t new-window -t hq: -n tidy "$hq tidy"
