@@ -34,7 +34,7 @@ With [tpm](https://github.com/tmux-plugins/tpm), `set -g @plugin 'regionativo/cl
 
 ## Keys
 
-In the INDEX, each session shows its folder and git branch, what you last asked and Claude's last line (a finished one leaves out your question). An orange `+` before its name means it runs in a scratchpad.
+In the INDEX, each session shows its folder and git branch and, below, what it is about: the recap Claude Code writes when you've been away, or what you asked since, in quotes. One that waits on you adds Claude's question. The name is yellow while it waits, green while it works. An orange `+` before its name means it runs in a scratchpad.
 
 | Key | |
 |---|---|
