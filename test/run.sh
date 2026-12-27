@@ -180,15 +180,15 @@ P
 }
 row() { "$hq" _refresh x | plain | grep "^attach	me	$many	" | tr "\037" "@"; }
 state working
-ok "it says what you asked"              'row | grep -q "“paint the walrus”" && ! row | grep -q Which'
+ok "it says what you asked"              'row | grep -q "“paint the walrus”" && row | grep -q "now: Which" && ! row | grep -q "? Which"'
 state blocked
-ok "and what Claude asks, when it waits" 'row | grep -q "? Which colour?@ *└ *“paint the walrus”"'
+ok "and what Claude asks, when it waits" 'row | grep -q "│ *“paint the walrus”@ *└ *? Which colour?"'
 log=$(ls "$proj"/*/"$msid.jsonl"); cp "$log" "$HOME/walrus.jsonl"
 state "done"
 short() { "$hq" _refresh | plain | tr "\037" "@"; }
 under() { short | awk -F'\t' -v id="$many" 'match($4, /(YOUR MOVE|WORKING|NOTHING LEFT|TO TIDY|PROJECTS)@/) {h = substr($4, RSTART, RLENGTH - 1)} $3 == id {print h}'; }
 echo '{"type":"system","subtype":"away_summary","content":"You are painting a walrus. Next, pick a colour. (turn off recaps in /config)"}' >> "$log"
-ok "Claude's recap says what comes next" 'row | grep -q "→ pick a colour\.@.*└ *You are painting a walrus\. " && [[ $(under) == "YOUR MOVE" ]]'
+ok "Claude's recap says what comes next" 'row | grep -q "│ *You are painting a walrus\.@ *└ *→ pick a colour\." && [[ $(under) == "YOUR MOVE" ]]'
 "$hq" _put handled "$many"
 ok "handled, it is off your list"        '[[ $(under) == "NOTHING LEFT" ]]'
 "$hq" _put handled "$many"
@@ -214,7 +214,7 @@ cp "$HOME/walrus.jsonl" "$log"; rm "$HQ_STATE/$msid.put"
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 t set-environment -g FAKE_ATTACH 100; t respawn-pane -k -t "$main" "$hq" home
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1; t send-keys -t "$main" -l walrus; sleep 1
-ok "each on a line of its own"           'until_ok "t capture-pane -p -t $main | grep -A1 \"? Which colour?\" | grep -q \"“paint the walrus”\""'
+ok "each on a line of its own"           'until_ok "t capture-pane -p -t $main | grep -A1 \"“paint the walrus”\" | grep -q \"? Which colour?\""'
 put() { [[ -e $HQ_STATE/$msid.put ]] && grep -q "$1" "$HQ_STATE/$msid.put"; }
 t send-keys -t "$main" C-y; ok "ctrl-y marks it handled" 'until_ok "put handled"'; sleep 1
 t send-keys -t "$main" C-l; ok "ctrl-l puts it off"      'until_ok "put later"'; sleep 1
@@ -269,7 +269,7 @@ ok "or that a session works in"          '! can in-use && lib tidy-kept | grep -
 ok "or with work of its own"             '! can open'
 ok "nor a branch made today, or develop" '! can fresh && ! can develop'
 ok "the INDEX says so in one line"       'short | grep -q "TO TIDY@.*2 merged worktrees"'
-ok "and what is not merged"              'short | grep "	$z	" | grep -q "open not merged"'
+ok "and what is not merged"              'short | grep "	$z	" | grep -q "not merged: .*open ↑1"'
 sha=$(git -C "$z" rev-parse squashed)
 t new-window -t hq: -n tidy "$hq tidy"
 ok "tidy has them all marked"            'until_ok "t capture-pane -p -t hq:tidy | grep -q \"(2)\""'

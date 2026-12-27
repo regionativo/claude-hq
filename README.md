@@ -42,7 +42,7 @@ The INDEX sorts sessions by whose turn it is:
 - **Working** (green), with what you asked, in quotes.
 - **Nothing left.**
 
-Below each is what the session is about, and its branch if that isn't merged yet. An orange `+` means it runs in a scratchpad. Projects say what is left in them: commits to push, branches not merged, uncommitted files. "To pull" is as fresh as your last `git fetch`.
+Each takes as many lines as it needs, so you know the whole story without opening it: what the session is about, what led up to the question, the question or next step, and its branch if that isn't merged yet. An orange `+` means it runs in a scratchpad. Projects say what they are (from your notes or their README), what is left in them (commits to push, branches not merged, uncommitted files, to-dos) and what your last conversation there was about. "To pull" is as fresh as your last `git fetch`.
 
 **To tidy** is one line, there only when something can go without losing anything: branches whose work is in the main branch (squash merges too), their worktrees, and scratchpads untouched for a month. Enter lists them, all marked; enter again clears them. It leaves alone any worktree with uncommitted files, files only git ignores (such as `.env`), or a session in it, and says why. Branches can be brought back with the commands in `~/.local/state/hq/tidied.log`, and scratchpads go to the Trash. `hq tidy` does the same from a shell. Branches on GitHub are never touched.
 

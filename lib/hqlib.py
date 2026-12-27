@@ -205,7 +205,7 @@ def open_sessions(rows=None):
     for r in rows:
         logs = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[r["acct"]], r.get("sessionId")))
         r["used"] = max([(r.get("startedAt") or 0) / 1000] + [mtime(f) for f in logs])
-        r["asked"], r["line"] = session_lines(r["acct"], r.get("sessionId", ""))
+        r["asked"], r["line"], r["context"] = session_lines(r["acct"], r.get("sessionId", ""))
         r["about"], r["yours"], r["next"] = about(r["acct"], r.get("sessionId", ""))
         # Claude calls a session "blocked" from the moment it opens, when all it
         # needs is a first prompt. That isn't waiting on you.
@@ -299,13 +299,13 @@ NOTHING = "nothing asked yet"
 
 
 def session_lines(acct, sid):
-    """(what you last asked, Claude's last line since) of a session. Either can be empty;
-    the second is NOTHING if the session was opened and never used."""
+    """(what you last asked, Claude's last line since, what led up to that line) of a session. Any
+    can be empty; the second is NOTHING if the session was opened and never used."""
     if not sid:
-        return "", ""
+        return "", "", ""
     hits = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[acct], sid))
     if not hits:
-        return "", NOTHING   # Claude writes the transcript at the first prompt
+        return "", NOTHING, ""   # Claude writes the transcript at the first prompt
     try:
         # Transcripts carry tool output and screenshots, so the last words can
         # sit a few MB back; widen the window until they turn up.
@@ -317,9 +317,13 @@ def session_lines(acct, sid):
         used = user or claude or os.path.getsize(hits[0]) > nbytes or \
             any(re.search(r'"type":\s*"assistant"', l) for l in tail_lines(hits[0], nbytes))
     except OSError:
-        return "", ""
-    asked = re.sub(r"\s+", " ", user or "").strip()[:300]
-    return asked, one_line(claude) if claude else "" if used else NOTHING
+        return "", "", ""
+    asked = re.sub(r"\s+", " ", user or "").strip()[:600]
+    if not claude:
+        return asked, "" if used else NOTHING, ""
+    prose = re.sub(r"^\s*```.*?(^\s*```\s*$|\Z)", "", claude, flags=re.S | re.M)
+    lines = [re.sub(r"[*`#>]|^\s*[-•]\s*", "", l).strip() for l in prose.splitlines() if l.strip(" \t`")]
+    return asked, one_line(claude, 600), " ".join(lines[-4:-1])[-600:]
 
 
 NEXT = re.compile(r"(?:^|(?<=[.;,:])\s+)(?:(?:and|so|the)\s+)?next\b(?:\s+steps?\b)?(?:,|:|\s+(?:is|are)\b:?)?\s*", re.I)
@@ -327,44 +331,66 @@ ALL_DONE = re.compile(r"\bnothing(?:'s| is| else is)? (?:left|waiting on you)\b"
 
 
 def about(acct, sid):
+    """about_log() of a session."""
+    logs = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[acct], sid)) if sid else []
+    return about_log(logs[0]) if logs else ("", False, "")
+
+
+def about_log(log):
     """(what a session is about, whether those are your words, what you could do next). It comes from
     Claude's own recap (Claude Code writes one when you have been away), or from a request you made
     since, if it says enough. A next step is only as good as its recap: once you write, it is gone."""
-    for log in glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[acct], sid))[:1] if sid else []:
-        for nbytes in (400000, 4000000, 1 << 30):   # screenshots can push it far back
-            best = brief = then = ""
-            yours = True
+    for nbytes in (400000, 4000000, 1 << 30):   # screenshots can push it far back
+        best = brief = then = ""
+        yours = True
+        try:
+            lines = tail_lines(log, nbytes)
+        except OSError:
+            return "", False, ""
+        for l in lines:
+            if '"away_summary"' not in l and not re.search(r'"type":\s*"user"', l):
+                continue
             try:
-                lines = tail_lines(log, nbytes)
-            except OSError:
-                return "", False, ""
-            for l in lines:
-                if '"away_summary"' not in l and not re.search(r'"type":\s*"user"', l):
+                e = json.loads(l)
+            except ValueError:
+                continue
+            if e.get("subtype") == "away_summary":
+                text = re.sub(r"\s*\(turn off recaps in /config\)\s*$", "", str(e.get("content") or ""))
+                text = re.sub(r"\s+", " ", text).strip()
+                step = NEXT.search(text)
+                then = text[step.end():] if step and not ALL_DONE.search(text) else ""
+                text = (text[:step.start()] if step else text).rstrip(" ,") or text
+                best, yours = (text, False) if text else (best, yours)
+            elif e.get("type") == "user" and not e.get("isMeta") and not e.get("isCompactSummary"):
+                said = [t for t in texts(e) if t.strip()]
+                text = re.sub(r"\[Image[^\]]*\]", "", said[-1] if said else "")
+                text = re.sub(r"\s+", " ", text).strip()
+                if not text or said[0].lstrip().startswith("<") or text.startswith("[Request interrupted"):
                     continue
-                try:
-                    e = json.loads(l)
-                except ValueError:
-                    continue
-                if e.get("subtype") == "away_summary":
-                    text = re.sub(r"\s*\(turn off recaps in /config\)\s*$", "", str(e.get("content") or ""))
-                    text = re.sub(r"\s+", " ", text).strip()
-                    step = NEXT.search(text)
-                    then = text[step.end():] if step and not ALL_DONE.search(text) else ""
-                    text = (text[:step.start()] if step else text).rstrip(" ,") or text
-                    best, yours = (text, False) if text else (best, yours)
-                elif e.get("type") == "user" and not e.get("isMeta") and not e.get("isCompactSummary"):
-                    said = [t for t in texts(e) if t.strip()]
-                    text = re.sub(r"\[Image[^\]]*\]", "", said[-1] if said else "")
-                    text = re.sub(r"\s+", " ", text).strip()
-                    if not text or said[0].lstrip().startswith("<") or text.startswith("[Request interrupted"):
-                        continue
-                    brief, then = text, ""
-                    if len(text.split()) >= 8:   # "yes, do it" says nothing about the session
-                        best, yours = text, True
-            if best:
-                return best[:300], yours, then[:300]
-        return brief[:300], True, ""
-    return "", False, ""
+                brief, then = text, ""
+                if len(text.split()) >= 8:   # "yes, do it" says nothing about the session
+                    best, yours = text, True
+        if best:
+            return best[:600], yours, then[:600]
+    return brief[:600], True, ""
+
+
+def last_talks(folders):
+    """{folder: (when, what its newest conversation was about, whether in your words)}, read again only when it changes."""
+    try:
+        with open(CACHE + "/talks.json") as f:
+            old = json.load(f)
+    except (OSError, ValueError):
+        old = {}
+    new, out = {}, {}
+    for folder in folders:
+        for when, _, log in conversations(folder)[:1]:
+            new[log] = old[log] if log in old and old[log][0] == when else [when] + list(about_log(log)[:2])
+            if new[log][1]:
+                out[folder] = new[log]
+    if new != old:
+        write(CACHE + "/talks.json", json.dumps(new))
+    return out
 
 
 def mark_of(row):
@@ -521,11 +547,9 @@ def look_all(folders):
 
 
 def standing(repo):
-    """What is left to do in a repo, coloured only where it asks for something."""
-    todo = [n for n, b in repo["branches"].items() if not b["merged"]]
+    """What is left to do in a repo's main folder, coloured only where it asks for something."""
     out = [fg("#ea6962") + "%d in conflict" % repo["conflicts"]] if repo["conflicts"] else []
     out += [fg(YELLOW) + "%d to push" % repo["push"]] if repo["push"] else []
-    out += [fg(YELLOW) + (todo[0] if len(todo) == 1 else "%d branches" % len(todo)) + " not merged"] if todo else []
     out += [DIM + "%d to pull" % repo["pull"]] if repo["pull"] else []
     out += [DIM + "%d uncommitted" % repo["changes"]] if repo["changes"] else []
     return out
@@ -1002,7 +1026,7 @@ def cmd_status():
                 continue
         asks = live and hook != "working"
         # What it last said (the question, if it asked one): worth the reading only while it is at work or waiting.
-        asked, line = session_lines(r["acct"], r.get("sessionId", "")) if live else ("", "")
+        asked, line, _ = session_lines(r["acct"], r.get("sessionId", "")) if live else ("", "", "")
         line = line or (asked and "you: " + one_line(asked))
         rows.append({"acct": r["acct"], "color": ACCT[r["acct"]], "id": r["id"], "sessionId": r.get("sessionId"),
                      "name": r.get("name") or r["id"], "cwd": r.get("cwd") or "", "state": state, "since": since,
@@ -1156,9 +1180,19 @@ def cmd_list():
             out.append("\t".join(f))
 
     # Sessions, by whose turn it is. First line: account, state, + for a scratchpad, name, when last
-    # used, and the one thing to know now: what it needs from you, or what it is working on. Below:
-    # the branch if it has work left, and what the session is about. The folder is there to be searched.
+    # used, folder, branch, shells. Below, as long as it takes to know the whole story without opening
+    # it: what the session is about, then what it needs from you or what it is doing.
     rule = lambda n: fg("#504945") + "─" * n + OFF
+    dots = FAINT + " · " + OFF
+    room = max(30, int(ENV("HQ_COLS") or 120) - len(edge) - 8)
+
+    def lay(text, look, first="", limit=8):
+        """Text as lines that fit the list, with "first" before it and the rest lined up under it."""
+        lines = textwrap.wrap(first + text, room, subsequent_indent=" " * len(first)) if text else []
+        if len(lines) > limit:
+            lines[limit - 1:] = [lines[limit - 1][:room - 2] + " …"]
+        return [look + l + OFF for l in lines]
+
     listed = []
     for acct, r in sessions:
         cwd = r.get("cwd") or HOME
@@ -1174,41 +1208,44 @@ def cmd_list():
         name = r.get("name") or r["id"]
         glyph = ("blocked", "working", "idle" if r["line"] == NOTHING else "done")[group]
         colour = (YELLOW, "#a9b665", "#fbf1c7")[group]
-        said = ("“%s”" if r["yours"] else "%s") % r["about"] if r["about"] else ""
         b = (repo or {}).get("branches", {}).get(r["on"])
-        place = []
+        place = [DIM + short(cwd.partition("/.claude/worktrees/")[0]) + OFF]
         if b:
             place += [fg(YELLOW) + "%s ↑%d not in %s" % (r["on"], b["ahead"], repo["base"]) + OFF] if not b["merged"] else \
                 [DIM + "%s, already in %s" % (r["on"], repo["base"]) + OFF] if b["ahead"] else [DIM + r["on"] + OFF]
         elif repo and repo["push"]:
             place += [fg(YELLOW) + "%d to push" % repo["push"] + OFF]
         place += [DIM + shells[r["id"]] + OFF] if r["id"] in shells else []
+        place += [DIM + NOTHING + OFF] if r["line"] == NOTHING else []
+        place += [DIM + "back tomorrow" + OFF] if put == "later" else []
+        below = lay(("“%s”" if r["yours"] else "%s") % r["about"] if r["about"] else "", TEXT)
         if group == 0:
-            top, below = fg(YELLOW) + move + OFF, place + ([TEXT + said + OFF] if said else [])
-        else:
-            top = TEXT + said + OFF if said else DIM + (NOTHING if r["line"] == NOTHING else "") + OFF
-            below = ([DIM + "back tomorrow" + OFF] if put == "later" else []) + place
-        below.append(FAINT + short(cwd.partition("/.claude/worktrees/")[0]) + OFF)
+            below += lay(r["context"], DIM, limit=5) if move[0] == "?" else []
+            what, _, text = move.partition(" ")
+            below += lay(text, fg(YELLOW), what + " ")
+        elif group == 1 and r["line"] != NOTHING:
+            below += lay(r["line"], DIM, "now: ", 3)
         mark = fg(ORANGE, "1;") + "+" + OFF if in_scratch(cwd) else " "
-        nm = name[:26]
+        nm = name[:32]
         disp = "%s %s %s %s%s%s %s %s%4s%s  %s" % (
-            tag(acct), GLYPH[glyph], mark, fg(colour, "1;"), nm, OFF, rule(27 - len(nm)), DIM, age(r["used"]), OFF, top)
-        if group < 2 or place or put == "later":
-            disp += BREAK + edge + fg(colour if group < 2 else "#7c6f64") + "└" + OFF + " " * 5 + (FAINT + " · " + OFF).join(below)
-        else:
-            disp += "  " + below[-1]
+            tag(acct), GLYPH[glyph], mark, fg(colour, "1;"), nm, OFF, rule(33 - len(nm)), DIM, age(r["used"]), OFF, dots.join(place))
+        bracket = fg(colour if group < 2 else "#7c6f64")
+        for i, l in enumerate(below, 1):
+            disp += BREAK + edge + bracket + "│└"[i == len(below)] + OFF + " " * 5 + l
         return "attach\t%s\t%s\t%s\t%s\t%s\t%s" % (acct, r["id"], disp, cwd, name, r.get("sessionId", ""))
+
+    in_view = lambda r, put: (bool(r.get("active")) or time.time() - r["used"] < DONE_DAYS * 86400) and put != "later"
 
     def and_older():
         if older:
-            rows_short.append("more\t-\t-\t%s%s… %d older with a next step: %s%s\t\t\t" % (
-                edge, DIM, len(older), ", ".join(older[:6]) + (", …" if len(older) > 6 else ""), OFF))
+            text = lay("… %d older with a next step: %s. Enter shows them." % (len(older), ", ".join(older)), DIM)
+            rows_short.append("more\t-\t-\t%s\t\t\t" % BREAK.join(edge + l for l in text))
             older.clear()
 
     for group, _, _, acct, r, cwd, repo, move, put in listed:
         if group:
             and_older()
-        keep = (bool(r.get("active")) or time.time() - r["used"] < DONE_DAYS * 86400) and put != "later"
+        keep = in_view(r, put)
         if not keep:
             hidden += group != 0
             older.extend([r.get("name") or r["id"]] if group == 0 else [])
@@ -1222,8 +1259,12 @@ def cmd_list():
         kinds = [(n, "%d %s%s" % (n, what, "" if n == 1 else end)) for kind, what, end in (
             ("worktree", "merged worktree", "s"), ("branch", "merged branch", "es"), ("scratchpad", "old scratchpad", "s"))
             for n in [sum(1 for i in go if i[0] == kind)]]
-        emit("tidy\t-\t-\t%s%s%s%s   %senter shows them and clears them in one go%s\t\ttidy\t" % (
-            edge, TEXT, " · ".join(t for n, t in kinds if n), OFF, DIM, OFF), True, "TO TIDY")
+        by = {}
+        for kind, repo, name, _, _ in go:
+            by.setdefault(os.path.basename(repo) or "scratchpads", []).append(name)
+        text = lay("; ".join("%s: %s" % (repo, ", ".join(names)) for repo, names in by.items()), DIM)
+        emit("tidy\t-\t-\t%s%s%s%s   %senter shows them and clears them in one go%s%s\t\ttidy\t" % (
+            edge, TEXT, " · ".join(t for n, t in kinds if n), OFF, DIM, OFF, "".join(BREAK + edge + l for l in text)), True, "TO TIDY")
 
     # A new scratchpad, then the scratchpads you have.
     first = NAMES[0]
@@ -1231,12 +1272,17 @@ def cmd_list():
     emit("scratch\t%s\t%s\t%s %s+%s %snew scratchpad%s%s\t%s\tscratch\t" % (
         first, SCRATCH[first], tag(first), fg(ORANGE, "1;"), OFF, fg(ORANGE), OFF, other, SCRATCH[first]), True, "PROJECTS")
 
-    def project_row(path, dot, label_dirs, label_name, extra, when, acct, desc=""):
+    def project_row(path, dot, label_dirs, label_name, extra, when, acct, left=(), more=()):
         vis = label_dirs + label_name
-        return "new\t%s\t%s\t%s %s %s%s%s%s%s%s%s%s%s%4s%s  %s%s%s\t%s\t%s\t" % (
+        return "new\t%s\t%s\t%s %s %s%s%s%s%s%s%s%s%s%4s%s  %s%s\t%s\t%s\t" % (
             acct, path, tag(acct), dot, DIM, label_dirs, OFF, TEXT, label_name, OFF,
             extra, pad(vis + strip_ansi(extra), 44), DIM, age(when) if when else "", OFF,
-            DIM, desc, OFF, path, label_name)
+            dots.join(l + OFF for l in left), "".join(BREAK + edge + "  " + l for l in more), path, label_name)
+
+    def last_talk(path):
+        """What the newest conversation there was about, unless it is in the list already."""
+        when, text, yours = talks.get(path, (0, "", False))
+        return lay(("“%s”" if yours else "%s") % text, DIM, "last, %s ago: " % age(when), 3) if text else []
 
     scratches = []
     for acct in NAMES:
@@ -1244,9 +1290,11 @@ def cmd_list():
             p = p.rstrip("/")
             if os.path.realpath(p) not in busy:
                 scratches.append((touched(p), p, acct))
+    taken = {os.path.realpath(t[5]) for t in listed if in_view(t[4], t[8])}
+    talks = last_talks([p for _, p, _ in scratches if os.path.realpath(p) not in taken])
     for when, p, acct in sorted(scratches, reverse=True):
         dirs = os.path.relpath(os.path.dirname(p), CODE) + "/"
-        emit(project_row(p, fg(ORANGE) + "·" + OFF, dirs, os.path.basename(p), "", when, acct),
+        emit(project_row(p, fg(ORANGE) + "·" + OFF, dirs, os.path.basename(p), "", when, acct, (), last_talk(p)),
              time.time() - when < LOOSE_DAYS * 86400)
 
     # Projects: the pinned folders, then every git repo under the project folders
@@ -1280,6 +1328,7 @@ def cmd_list():
             add(real)
 
     projects.sort(key=lambda t: (not t[0], -t[1]))
+    talks = last_talks([p for _, _, p, _ in projects if os.path.realpath(p) not in taken])
     for pinned, when, path, note in projects:
         acct = account(path)
         status = note.get("status", "")
@@ -1298,10 +1347,20 @@ def cmd_list():
         days = (time.time() - when) / 86400
         keep = pinned or (status not in QUIET and (status or days < LOOSE_DAYS)) or days < QUIET_DAYS
         hidden += not keep
-        desc = re.split(r"(?<=[.;])\s", note.get("description", "").strip())[0].rstrip(".;")
         here = found.get(os.path.realpath(path))
-        desc = (OFF + FAINT + " · " + OFF).join((standing(here) if here else []) + ([DIM + desc] if desc else []))
-        emit(project_row(path, dot, dirs, name, extra, when, acct, desc), keep)
+        open_work = sorted((n, b["ahead"]) for n, b in here["branches"].items() if not b["merged"]) if here else []
+        todos = [str(t.get("text", "")) if isinstance(t, dict) else str(t) for t in note.get("todos") or []
+                 if not (isinstance(t, dict) and t.get("done"))]
+        desc = note.get("description", "").strip()
+        if not desc or desc.startswith("Promoted from scratchpad"):
+            told = (readme(path, room) or ("", ""))[1].splitlines()
+            told = [re.sub(r"\[!\w+\]|(^|\s)>(?=\s)", " ", p).strip() for p in told]
+            desc = next((re.sub(r"\[([^\]]*)\]\([^)]*\)|[*`]", r"\1", p) for p in told if not p.startswith(("#", "- ", "* "))), desc)
+        more = lay(" ".join(desc.split()), TEXT, limit=3)
+        more += lay(", ".join("%s ↑%d" % one for one in open_work), fg(YELLOW), "not merged: ", 3)
+        more += lay(" · ".join(todos), DIM, "to do: ", 3)
+        more += last_talk(path)
+        emit(project_row(path, dot, dirs, name, extra, when, acct, standing(here) if here else (), more), keep)
 
     if hidden:
         rows_short.append("more\t-\t-\t  %s… %d more: finished, paused, reference or long untouched · type to search, or ctrl-a%s\t\t\t" % (
