@@ -1191,13 +1191,13 @@ def fit(text, width, tail=False):
 
 def columns(lists, room):
     """Lay out rows whose cells are: before the name, name, last used, a line break, folder, branch,
-    context left, the rest. Branch and context have columns, past "last used"; the rest is only listed,
+    context left, the rest. Context and branch have columns, past "last used", the one that is always as wide first; the rest is only listed,
     as most rows have none of it."""
     split = [[r.split(CELL) for r in rows] for rows in lists]
     rows = [r for rs in split for r in rs if len(r) > 1]
     size = lambda i, most: min(most, max([len(strip_ansi(r[i])) for r in rows] or [0]))
     first, second, third = max(24, size(4, 46)), size(5, 28), size(6, 9)
-    over = first + second + third + 34 - room   # a narrow popup: the folder gives way first, then the branch
+    over = first + second + third + 35 - room   # a narrow popup: the folder gives way first, then the branch
     less = max(0, min(over, first - 24))
     first, second = first - less, max(min(second, 12), second - max(0, over - less))
     out = []
@@ -1208,7 +1208,7 @@ def columns(lists, room):
                 name = fit(r[1], min(first, len(strip_ansi(r[1]))))
                 rule = first - len(strip_ansi(name)) - 1
                 r = [r[0], name, (" " + fg("#504945") + "─" * rule + OFF) if rule > 0 else " " * (rule + 1), "  ", r[2], r[3],
-                     fit(r[4], first, True), " " * 8, fit(r[5], second), "  ", fit(r[6], third), "  ", r[7]]
+                     fit(r[4], first, True), " " * 8, fit(r[6], third), "   " if third else "", fit(r[5], second), "  ", r[7]]
             done.append("".join(r))
         out.append(done)
     return out

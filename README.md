@@ -48,7 +48,7 @@ Every row is two lines. The first is the name and when it was last used, with an
 | `○` | open, nothing asked yet |
 | `·` | a project with no session |
 
-An orange `+` means it is a scratchpad. The second line is the folder, the branch, and how much context is left before Claude compacts the conversation (Claude's default, or your `/autocompact` size). After those comes only what there is to notice: commits the main branch doesn't have (`↑`) or that are missing from this one (`↓`), uncommitted files, a pull request, shells. The pane at the bottom has the last thing you said and Claude's answer.
+An orange `+` means it is a scratchpad. The second line is the folder, how much context is left before Claude compacts the conversation (Claude's default, or your `/autocompact` size), and the branch. After those comes only what there is to notice: commits the main branch doesn't have (`↑`) or that are missing from this one (`↓`), uncommitted files, a pull request, shells. The pane at the bottom has the last thing you said and Claude's answer.
 
 Pull requests need [`gh`](https://cli.github.com), logged in. hq asks GitHub for yours at most once a minute, when you look at the INDEX; `HQ_GH=off` in the config stops that. "To pull" is as fresh as your last `git fetch`.
 
