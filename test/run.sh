@@ -169,11 +169,30 @@ proj="$HOME/.claude/projects"
 "$hq" new ~/code/apps/zebra >/dev/null 2>&1; "$hq" new ~/desk >/dev/null 2>&1
 read -r many msid < <(python3 -c 'import json,sys; r=json.load(open(sys.argv[1]))[-1]; print(r["id"], r["sessionId"])' "$HOME/.claude/fake-agents.json")
 printf '%s\n' '{"type":"user","message":{"content":"paint the\nwalrus"}}' '{"type":"assistant","message":{"content":[{"type":"text","text":"Which colour?"}]}}' > "$(ls "$proj"/*/"$msid.jsonl")"
-ok "it says what you asked and the reply" '"$hq" _refresh x | plain | grep "^attach	me	$many	" | tr "\037" "@" | grep -q "@ *you *paint the walrus@ *claude *Which colour?"'
+state() { python3 - "$HOME/.claude/fake-agents.json" "$many" "$1" <<'P'
+import json, sys
+db, ident, state = sys.argv[1:]
+rows = json.load(open(db))
+for r in rows:
+    if r["id"] == ident: r["state"] = state
+json.dump(rows, open(db, "w"))
+P
+}
+row() { "$hq" _refresh x | plain | grep "^attach	me	$many	" | tr "\037" "@"; }
+state "done"
+ok "it says what you asked"              'row | grep -q "@ *└ *“paint the walrus”" && ! row | grep -q Which'
+state blocked
+ok "and what Claude asks, when it waits" 'row | grep -q "@ *│ *“paint the walrus”@ *└ *? Which colour?"'
+log=$(ls "$proj"/*/"$msid.jsonl"); cp "$log" "$HOME/walrus.jsonl"
+printf '%s\n' '{"type":"system","subtype":"away_summary","content":"You are painting a walrus. Next, pick a colour. (turn off recaps in /config)"}' '{"type":"user","message":{"content":"yes please"}}' >> "$log"
+ok "Claude's recap says it better"       'row | grep -q "└ *You are painting a walrus\.	"'
+echo '{"type":"user","message":{"content":"now forget the walrus and paint a very small teapot"}}' >> "$log"
+ok "until you ask for something else"    'row | grep -q "“now forget the walrus and paint a very small teapot”"'
+cp "$HOME/walrus.jsonl" "$log"
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 t set-environment -g FAKE_ATTACH 100; t respawn-pane -k -t "$main" "$hq" home
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1; t send-keys -t "$main" -l walrus; sleep 1
-ok "each on a line of its own"           'until_ok "t capture-pane -p -t $main | grep -A1 \"you  *paint the walrus\" | grep -q \"claude  *Which colour?\""'
+ok "each on a line of its own"           'until_ok "t capture-pane -p -t $main | grep -A1 \"“paint the walrus”\" | grep -q \"? Which colour?\""'
 t send-keys -t "$main" Enter
 ok "enter opens that session"            'until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $many ]]"'
 t set-environment -gu FAKE_ATTACH

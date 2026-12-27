@@ -63,6 +63,7 @@ GLYPH = {
     "done": fg("#d3869b") + "✓" + OFF,
     "idle": DIM + "○" + OFF,      # open, but nothing asked yet
 }
+NAME_COLOUR = {"blocked": "#d8a657", "working": "#a9b665"}   # the rest: near white
 STATUS_DOT = {
     "active": "#a9b665", "maintain": "#89b482", "paused": "#e78a4e",
     "reference": "#7daea3", "snapshot": "#928374",
@@ -201,7 +202,8 @@ def open_sessions():
     for r in rows:
         logs = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[r["acct"]], r.get("sessionId")))
         r["used"] = max([(r.get("startedAt") or 0) / 1000] + [mtime(f) for f in logs])
-        r["asked"], r["line"] = session_lines(r["acct"], r.get("sessionId", ""), r.get("state") != "done")
+        r["line"] = session_lines(r["acct"], r.get("sessionId", ""))[1]
+        r["about"], r["yours"] = about(r["acct"], r.get("sessionId", ""))
         # Claude calls a session "blocked" from the moment it opens, when all it
         # needs is a first prompt. That isn't waiting on you.
         if r.get("state") == "blocked" and r["line"] == NOTHING:
@@ -293,10 +295,9 @@ def one_line(text, limit=200):
 NOTHING = "nothing asked yet"
 
 
-def session_lines(acct, sid, both=False):
+def session_lines(acct, sid):
     """(what you last asked, Claude's last line since) of a session. Either can be empty;
-    the second is NOTHING if the session was opened and never used. The first can sit much
-    further back: "both" says to go and look for it."""
+    the second is NOTHING if the session was opened and never used."""
     if not sid:
         return "", ""
     hits = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[acct], sid))
@@ -307,7 +308,7 @@ def session_lines(acct, sid, both=False):
         # sit a few MB back; widen the window until they turn up.
         for nbytes in (400000, 4000000):
             user, claude = exchange(hits[0], nbytes=nbytes)
-            if user or (claude and not both):
+            if user or claude:
                 break
         # A turn can start with a command and hold only tool calls so far.
         used = user or claude or os.path.getsize(hits[0]) > nbytes or \
@@ -316,6 +317,43 @@ def session_lines(acct, sid, both=False):
         return "", ""
     asked = re.sub(r"\s+", " ", user or "").strip()[:300]
     return asked, one_line(claude) if claude else "" if used else NOTHING
+
+
+def about(acct, sid):
+    """What a session is about, and whether those are your words: Claude's own recap of it (Claude
+    Code writes one when you have been away), or a request you made since, if it says enough."""
+    for log in glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[acct], sid))[:1] if sid else []:
+        for nbytes in (400000, 4000000, 1 << 30):   # screenshots can push it far back
+            best = brief = ""
+            yours = True
+            try:
+                lines = tail_lines(log, nbytes)
+            except OSError:
+                return "", False
+            for l in lines:
+                if '"away_summary"' not in l and not re.search(r'"type":\s*"user"', l):
+                    continue
+                try:
+                    e = json.loads(l)
+                except ValueError:
+                    continue
+                if e.get("subtype") == "away_summary":
+                    text = re.sub(r"\s*\(turn off recaps in /config\)\s*$", "", str(e.get("content") or ""))
+                    text = re.split(r"(?<=[.;])\s+Next\b", re.sub(r"\s+", " ", text).strip())[0]
+                    best, yours = (text, False) if text else (best, yours)
+                elif e.get("type") == "user" and not e.get("isMeta") and not e.get("isCompactSummary"):
+                    said = [t for t in texts(e) if t.strip()]
+                    text = re.sub(r"\[Image[^\]]*\]", "", said[-1] if said else "")
+                    text = re.sub(r"\s+", " ", text).strip()
+                    if not text or said[0].lstrip().startswith("<") or text.startswith("[Request interrupted"):
+                        continue
+                    brief = text
+                    if len(text.split()) >= 8:   # "yes, do it" says nothing about the session
+                        best, yours = text, True
+            if best:
+                return best[:300], yours
+        return brief[:300], True
+    return "", False
 
 
 def branch(path):
@@ -825,9 +863,11 @@ def cmd_list():
             rows_short.append(row)
 
     # Sessions. First line: account, state, + for a scratchpad, name, when last used, folder,
-    # branch, shells. Below it, what you last asked (not once it is done) and Claude's last line.
-    indent = " " * ((WIDE + 2 if WIDE else 1) + 5)
-    said = lambda who, colour, text, look: BREAK + indent + fg(colour) + who.ljust(8) + OFF + look + text + OFF
+    # branch, shells. Below it, what the session is about, and Claude's question if it waits on
+    # you. The name is the one bold thing in a row; it and the bracket that holds the lines below
+    # are coloured by state. Those lines sit further in, so the eye can go down the names.
+    edge = " " * ((WIDE + 2 if WIDE else 1) + 1)
+    rule = lambda n: fg("#504945") + "─" * n + OFF
     listed = []
     for acct, r in sessions:
         cwd = r.get("cwd") or HOME
@@ -836,27 +876,26 @@ def cmd_list():
         keep = bool(r.get("active")) or time.time() - r["used"] < DONE_DAYS * 86400
         hidden += not keep
         counts[st] = counts.get(st, 0) + keep
-        quiet = st in ("done", "idle")
         nm = name[:32]
-        look = fg("#a89984", "3;") if quiet else BOLD + TEXT
+        look = fg(NAME_COLOUR.get(st, "#fbf1c7"), "1;")
         repo, _, tree = cwd.partition("/.claude/worktrees/")   # the branch says which worktree
         on = branch(cwd) or tree
-        where = [FAINT + short(repo) + OFF]
+        where = [DIM + short(repo) + OFF]
         where += [fg("#7daea3") + on + OFF] if on not in ("", "main", "master") else []
         where += [fg("#89b482") + shells[r["id"]] + OFF] if r["id"] in shells else []
         where += [DIM + NOTHING + OFF] if r["line"] == NOTHING else []
         mark = fg(ORANGE, "1;") + "+" + OFF if in_scratch(cwd) else " "
-        disp = "%s %s %s %s%s%s%s%s%4s%s  %s" % (
-            tag(acct), GLYPH.get(st, "?"), mark, look, nm, OFF, pad(nm, 33),
+        disp = "%s %s %s %s%s%s %s %s%4s%s  %s" % (
+            tag(acct), GLYPH.get(st, "?"), mark, look, nm, OFF, rule(33 - len(nm)),
             DIM, age(r["used"]), OFF, (FAINT + " · " + OFF).join(where))
-        if r["asked"] and st != "done":
-            disp += said("you", "#89b482", r["asked"], DIM)
-        if r["line"] not in ("", NOTHING):
-            disp += said("claude", "#d8a657", r["line"], TEXT if st == "blocked" else DIM)
+        below = [TEXT + ("“%s”" if r["yours"] else "%s") % r["about"]] if r["about"] else []
+        below += [fg(NAME_COLOUR[st]) + "? " + r["line"]] if st == "blocked" and r["line"] else []
+        for i, text in enumerate(below, 1):
+            disp += BREAK + edge + fg(NAME_COLOUR.get(st, "#7c6f64")) + "│└"[i == len(below)] + OFF + " " * 5 + text + OFF
         listed.append((acct, r, disp, cwd, name, keep))
     last = max([i for i, row in enumerate(listed) if row[-1]], default=-1)
     for i, (acct, r, disp, cwd, name, keep) in enumerate(listed):
-        disp += BREAK + "\u2800" if i == last else ""   # a blank line fzf doesn't trim
+        disp += BREAK + edge + rule(76) if i == last else ""
         emit("attach\t%s\t%s\t%s\t%s\t%s\t%s" % (acct, r["id"], disp, cwd, name, r.get("sessionId", "")), keep)
 
     # A new scratchpad, then the scratchpads you have.
@@ -870,7 +909,7 @@ def cmd_list():
         return "new\t%s\t%s\t%s %s %s%s%s%s%s%s%s%s%s%4s%s  %s%s%s\t%s\t%s\t" % (
             acct, path, tag(acct), dot, DIM, label_dirs, OFF, TEXT, label_name, OFF,
             extra, pad(vis + strip_ansi(extra), 44), DIM, age(when) if when else "", OFF,
-            FAINT, desc, OFF, path, label_name)
+            DIM, desc, OFF, path, label_name)
 
     scratches = []
     for acct in NAMES:
