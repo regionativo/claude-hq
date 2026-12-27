@@ -1225,10 +1225,14 @@ def cmd_list():
             below += lay(text, fg(YELLOW), what + " ")
         elif group == 1 and r["line"] != NOTHING:
             below += lay(r["line"], DIM, "now: ", 3)
+        where = dots.join(place)
+        if len(strip_ansi(where)) > room - 38:   # a narrow popup: a line of its own
+            below.insert(0, where)
+            where = ""
         mark = fg(ORANGE, "1;") + "+" + OFF if in_scratch(cwd) else " "
         nm = name[:32]
         disp = "%s %s %s %s%s%s %s %s%4s%s  %s" % (
-            tag(acct), GLYPH[glyph], mark, fg(colour, "1;"), nm, OFF, rule(33 - len(nm)), DIM, age(r["used"]), OFF, dots.join(place))
+            tag(acct), GLYPH[glyph], mark, fg(colour, "1;"), nm, OFF, rule(33 - len(nm)), DIM, age(r["used"]), OFF, where)
         bracket = fg(colour if group < 2 else "#7c6f64")
         for i, l in enumerate(below, 1):
             disp += BREAK + edge + bracket + "│└"[i == len(below)] + OFF + " " * 5 + l
