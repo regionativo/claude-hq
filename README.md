@@ -6,8 +6,6 @@ One screen lists every Claude session you have running and every project you cou
 
 ![Pinning projects, answering a session, starting a scratchpad and promoting it to a project, opening a shell, answering in a popup, searching old conversations, and clearing merged branches](docs/demo.gif)
 
-<sub>The projects and replies are made up; hq is real. [`demo/record.py`](demo/record.py) records it.</sub>
-
 ## What it does
 
 - **Scratchpads you can promote.** `ctrl-p` starts a session in a fresh folder, no questions asked. If the idea turns into something real, `ctrl-o` moves it into your projects, makes it a git repo, and carries on with the *same conversation*.
