@@ -230,8 +230,8 @@ until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 t send-keys -t "$main" -l "89%"; sleep 1
 ok "where it is has a line of its own"   'until_ok "t capture-pane -p -t $main | grep -A1 \"● .*needs you\" | grep -q \"~/desk .*89% left\""'
 ok "the pane below has the conversation" 'until_ok "t capture-pane -p -t $main | grep -A9 \"^ *you\" | grep -q \"Which colour?\""'
-t send-keys -t "$main" C-v; ok "ctrl-v pins it"   'until_ok "grep -q /desk\$ $HQ_STATE/pins"'; sleep 1
-t send-keys -t "$main" C-v; ok "and unpins it"    'until_ok "! grep -q /desk\$ $HQ_STATE/pins"'; sleep 1
+t send-keys -t "$main" -l '*'; ok "* pins it"        'until_ok "grep -q /desk\$ $HQ_STATE/pins"'; sleep 1
+t send-keys -t "$main" -l '*'; ok "and unpins it"    'until_ok "! grep -q /desk\$ $HQ_STATE/pins"'; sleep 1
 t send-keys -t "$main" Enter
 ok "enter opens that session"            'until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $many ]]"'
 t set-environment -gu FAKE_ATTACH
