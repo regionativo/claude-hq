@@ -8,6 +8,7 @@
 #   hq scratch [NAME]    start a scratchpad: a session in a new folder of its own
 #   hq promote [DIR]     turn a scratchpad into a project: move it, git init,
 #                        and carry on with the same conversation there
+#   hq pin [DIR]         keep a project at the top of the INDEX, or stop doing so
 #   hq tidy              clear merged worktrees and branches, and old scratchpads
 #   hq scratch --clean   pick scratchpads untouched for 30+ days to trash
 #   hq search [WORDS]    search what was said in past conversations; reopen one
@@ -26,8 +27,7 @@
 #            what you typed                   ctrl-t  start on the next account
 #   alt-enter  open the session in a popup    ctrl-x  stop a session
 #   ctrl-a   show every project               ctrl-d  clear a finished one
-#   ctrl-y   handled: off your list          ctrl-l  not today: back tomorrow
-#            (either way it returns if something happens in it)
+#   ctrl-f   pin the project, or unpin it
 #   ctrl-r   refresh
 # Type a folder path that isn't listed and press enter to start a session there.
 # Inside a session, ctrl-z leaves it running and brings the INDEX back.
@@ -70,7 +70,7 @@ account() {
 }
 
 HQ_CODE="$HOME/code"
-HQ_HOME="" HQ_HOME_NAME=home HQ_ROOTS="" HQ_PINNED="" HQ_SCRATCH="" HQ_NOTES="" HQ_NOTIFY=on HQ_BORDER=""
+HQ_HOME="" HQ_HOME_NAME=home HQ_ROOTS="" HQ_PINNED="" HQ_SCRATCH="" HQ_NOTES="" HQ_NOTIFY=on HQ_BORDER="" HQ_GH=${HQ_GH:-gh}
 HQ_PROMOTE=(".")
 HQ_IGNORE="node_modules archive"
 HQ_CONFIG=${HQ_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/hq/config}
@@ -112,7 +112,7 @@ is_scratch() { local a; for a in "${ACCT_NAMES[@]}"; do case $1 in "$(scratch_di
 # What hqlib.py needs to know: one line per account.
 HQ_ACCOUNTS=$(for a in "${ACCT_NAMES[@]}"; do
   printf '%s\t%s\t%s\t%s\t%s\n' "$a" "$(config_dir "$a")" "$(acct_color "$a")" "$(scratch_dir "$a")" "$(acct_base "$a")"; done)
-export HQ_ACCOUNTS HQ_CODE HQ_HOME HQ_HOME_NAME HQ_ROOTS HQ_PINNED HQ_NOTES HQ_NOTIFY HQ_IGNORE HQ_CACHE HQ_STATE CLAUDE_BIN HQ_SESSION="$SESSION"
+export HQ_GH HQ_ACCOUNTS HQ_CODE HQ_HOME HQ_HOME_NAME HQ_ROOTS HQ_PINNED HQ_NOTES HQ_NOTIFY HQ_IGNORE HQ_CACHE HQ_STATE CLAUDE_BIN HQ_SESSION="$SESSION"
 
 lib() { "$PYTHON" -I "$LIB" "$@"; }
 
@@ -308,6 +308,8 @@ close_shells() {  # close_shells OWNER: its session is gone. Only the idle ones.
 
 # --- sessions ---------------------------------------------------------------
 
+opened() { (umask 077; mkdir -p "$HQ_STATE" && : > "$HQ_STATE/$1.opened"); }   # for "last used"
+
 attach() {  # attach ACCOUNT ID [NAME]: in this pane, until you leave it
   local acct=$1 id=$2 name=${3:-$2} t0=$SECONDS rc tag=""
   (( ${#ACCT_NAMES[@]} > 1 )) && tag=" · $acct"
@@ -318,7 +320,9 @@ attach() {  # attach ACCOUNT ID [NAME]: in this pane, until you leave it
   fi
   rm -f "$HQ_STATE/$id.stopped"   # opening it brings it back
   lib seen "$id" &
+  opened "$id"
   claude_as "$acct" attach "$id"; rc=$?
+  opened "$id"
   if [[ -n ${TMUX_PANE:-} ]]; then
     tmux set-option -p -t "$TMUX_PANE" -u @hq_sid
     set_label "$IDLE_LABEL"
@@ -481,6 +485,7 @@ promote() {
     done
     rmdir "$old" 2>/dev/null
   fi
+  lib repin "$src" "$dest"
   [[ -n $HQ_NOTES ]] && lib note "$dest" "Promoted from scratchpad $base on $(date +%F)."
 
   # Resume BEFORE git init: Claude wants every new git repo trusted on its own,
@@ -538,6 +543,7 @@ Done. To bring a branch back, see $(tilde "$HQ_STATE/tidied.log")."
 popup_session() {  # popup_session TTY ACCOUNT ID NAME: over the current window
   local tty=$1 acct=$2 id=$3 name=$4
   lib seen "$id" &
+  opened "$id"
   tmux display-popup ${tty:+-c "$tty"} -E -w 90% -h 85% -b rounded -S "fg=$(acct_color "$acct")" \
     -T " ${name//#/##} · ctrl-z closes " "$(printf '%q ' "$SELF" _peek "$acct" "$id")"
   lib seen "$id"
@@ -631,7 +637,7 @@ search() {  # search MODE [QUERY]: returns 130 when left with esc
 # shellcheck disable=SC2155  # these only hold text; nothing can fail
 choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
   local mode=$1 out query key sel action acct target cwd name sid d
-  local keys='enter open · ^y handled · ^l not today · ^p scratchpad · ^s search conversations · ^o promote · ^x stop · ^d clear · ^a all'
+  local keys='enter open · ^f pin · ^p scratchpad · ^s search conversations · ^o promote · ^x stop · ^d clear · ^a all'
   local hint_t="change-footer:only one account is set up (see $(tilde "$HQ_CONFIG"))"
   if (( ${#ACCT_NAMES[@]} > 1 )); then
     keys="$keys · ^t other account"
@@ -653,10 +659,10 @@ choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
   export HQ_COLS=$(( cols * 60 / 100 ))
   local on_load="transform-border-label(cat $qc/label)"
   if [[ $mode == here && -n ${TMUX_PANE:-} ]]; then
-    frame=(--border none) where='down,35%,wrap,border-top'; HQ_COLS=$cols
+    frame=(--border none) where='down,50%,wrap,border-top'; HQ_COLS=$cols
     on_load="execute-silent(tmux set-option -p -t $TMUX_PANE @hq_label \"#[fg=$MUTED]\$(cat $qc/label)#[default]\")"
   fi
-  out=$(lib list | fzf_rows | fzf "${FZF_LOOK[@]}" "${FZF_ROWS[@]}" --no-sort --exact --gap --gap-line "─" --color "gap-line:#32302f" --print-query --expect=ctrl-p,ctrl-s,alt-enter \
+  out=$(lib list | fzf_rows | fzf "${FZF_LOOK[@]}" "${FZF_ROWS[@]}" --no-sort --exact --print-query --expect=ctrl-p,ctrl-s,alt-enter \
         --prompt 'claude › ' "${frame[@]}" --info hidden --footer "$keys" \
         --ghost 'search sessions and projects, or ctrl-p for a scratchpad' \
         --bind "load:$on_load" --bind "focus:change-footer($keys)" \
@@ -665,8 +671,7 @@ choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
         --bind "ctrl-t:transform:$on_t" --bind "ctrl-o:transform:$on_o" \
         --bind "ctrl-x:execute-silent($me stop {2} {3})+reload($me _refresh {q} | fzf_rows)" \
         --bind "ctrl-d:execute-silent($me _rm {2} {3})+reload($me _refresh {q} | fzf_rows)" \
-        --bind "ctrl-y:execute-silent($me _put handled {3})+reload($me _refresh {q} | fzf_rows)" \
-        --bind "ctrl-l:execute-silent($me _put later {3})+reload($me _refresh {q} | fzf_rows)" \
+        --bind "ctrl-f:execute-silent([ -n {5} ] && $me pin {5})+reload($me _refresh {q} | fzf_rows)" \
         --bind "ctrl-r:reload($me _refresh {q} | fzf_rows)" --bind 'tab:down,btab:up' \
         --preview "$PYLIB preview {1} {2} {3} {5} {7}" --preview-window "$where")
   (( $? == 130 )) && return 130
@@ -769,6 +774,7 @@ case $cmd in
   build)    build ;;
   home)     home "$@" ;;
   pick)     need fzf; choose remote; exit 0 ;;
+  pin)      lib pin "$(cd "${1:-$PWD}" 2>/dev/null && pwd || echo "${1:-}")" ;;
   tidy)     need fzf; tidy ;;
   new)      new_session "${1:-$PWD}" ;;
   scratch)  case ${1:-} in
@@ -790,7 +796,6 @@ case $cmd in
   seen)     lib seen "${1:?session id}" ;;
   version|--version) echo "hq $HQ_VERSION" ;;
   _refresh) lib list >/dev/null; if [[ -n ${1:-} ]]; then cat "$CACHE/all"; else cat "$CACHE/short"; fi ;;
-  _put)     lib put "${1:?}" "${2:?}" ;;
   _rm)      remove_session "${1:?}" "${2:?}" ;;
   _peek)    claude_as "${1:?}" attach "${2:?}" ;;
   _popup)   popup_session "$@" ;;
