@@ -329,25 +329,42 @@ def session_lines(acct, sid):
     return asked, one_line(claude) if claude else "" if used else NOTHING
 
 
-def context_size(acct, sid):
-    """How many tokens a session's conversation takes up now, or 0. Claude doesn't note the limit."""
-    size = 0
+def compacts_at(acct, model):
+    """How many tokens a conversation can reach before Claude compacts it: your own /autocompact size, or
+    the default its docs give, less the 33k it keeps free. Sessions don't note theirs, so a --autocompact
+    given to one session is missed."""
+    try:
+        with open(CONFIG[acct] + "/settings.json", encoding="utf-8") as f:
+            conf = json.load(f)
+        own = [v["autoCompactWindow"] for k, v in (conf.get("modelSettings") or {}).items()
+               if model.startswith(k.split("[")[0]) and (v or {}).get("autoCompactWindow")]
+        size = int((own or [conf.get("autoCompactWindow") or 0])[0])
+    except (OSError, ValueError, TypeError, AttributeError):
+        size = 0
+    old = re.search(r"claude-(3|(opus|sonnet|haiku)-4(?!-[78]))", model)   # a 200k window; newer ones have 1M
+    return (min(size, 200000 if old else 1000000) or (200000 if old else 400000)) - 33000
+
+
+def context_left(acct, sid):
+    """The percentage of a session's context left before Claude compacts it, or None."""
     for log in glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[acct], sid))[:1] if sid else []:
         try:
             lines = tail_lines(log)
         except OSError:
-            return 0
+            return None
         for l in reversed(lines):
+            if '"compact_boundary"' in l:   # just compacted, and nothing said since
+                return None
             if '"usage"' not in l or '"isSidechain":true' in l:
                 continue
             try:
-                u = json.loads(l)["message"]["usage"]
-                size = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                m = json.loads(l)["message"]
+                size = sum(m["usage"].get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+                if size:
+                    return max(0, round(100 - 100 * size / compacts_at(acct, m.get("model") or "")))
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue
-            if size:
-                break
-    return size
+    return None
 
 
 def branch(path):
@@ -1140,24 +1157,63 @@ PR_COLOUR = {"open": GREEN, "draft": GREY, "merged": "#b48ead", "closed": "#ea69
 
 
 def standing(cwd, root, repo, prs):
-    """Where a folder's branch is, piece by piece: branch, ahead and behind, uncommitted files, pull request."""
+    """Where a folder's branch is, a column each: branch, commits, files, pull request."""
     on = branch(root if cwd == root else cwd) or (branch(root) if cwd.startswith(root + "/") and "/worktrees/" not in cwd else "")
     if not repo or not on:
-        return []
-    b, base = repo["branches"].get(on), repo["base"]
-    out = [fg(PINK) + on]
+        return ["", "", "", ""]
+    b, base, commits, pr = repo["branches"].get(on), repo["base"], [], ""
     if b:
-        out[0] += fg(YELLOW) + (" ↑%d" % b["ahead"] if b["ahead"] and not b["merged"] else "") + (" ↓%d" % b["behind"] if b["behind"] else "")
-        out += [DIM + "already in " + base] if b["merged"] and b["ahead"] else []
+        commits += [DIM + "in " + base] if b["merged"] and b["ahead"] else [fg(YELLOW) + "↑%d" % b["ahead"]] if b["ahead"] else []
+        commits += [fg(YELLOW) + "↓%d" % b["behind"]] if b["behind"] else []
     elif on == base:
-        out += [fg(YELLOW) + "%d to push" % repo["push"]] if repo["push"] else []
-        out += [fg(YELLOW) + "%d to pull" % repo["pull"]] if repo["pull"] else []
+        commits += [fg(YELLOW) + "%d to push" % repo["push"]] if repo["push"] else []
+        commits += [fg(YELLOW) + "%d to pull" % repo["pull"]] if repo["pull"] else []
     n, clash = (repo["changes"], repo["conflicts"]) if not b or not b["tree"] or os.path.realpath(b["tree"]) == root else changes(b["tree"])
-    out += [fg("#ea6962") + "%d in conflict" % clash] if clash else [DIM + "%d uncommitted" % n] if n else []
+    files = fg("#ea6962") + "%d in conflict" % clash if clash else DIM + "%d uncommitted" % n if n else ""
     home = on_github(root)
     if home and prs is not None and on != base:
         number, state = prs.get(home, {}).get(on, (0, ""))
-        out += [fg(PR_COLOUR.get(state, GREY)) + "PR #%d %s" % (number, state) if number else FAINT + "no PR"]
+        pr = fg(PR_COLOUR.get(state, GREY)) + "PR #%d %s" % (number, state) if number else FAINT + "no PR"
+    return [fg(PINK) + on, " ".join(commits), files, pr]
+
+
+CELL = "\036"   # between the columns of a row that is not laid out yet
+
+
+def fit(text, width, tail=False):
+    """Coloured text in exactly this many columns, cut at the end, or at the start for a path."""
+    plain = strip_ansi(text)
+    if len(plain) > width:
+        colour = text[:text.index("m") + 1] if text.startswith("\033") else ""
+        text = colour + ("…" + plain[len(plain) - width + 1:] if tail else plain[:width - 1] + "…")
+    return text + OFF + " " * (width - len(plain))
+
+
+def columns(lists, room):
+    """Lay out rows whose cells are: before the name, name, age, state, a line break, then folder,
+    branch, commits, files, pull request, context, shell. Both lines share the first two columns."""
+    split = [[r.split(CELL) for r in rows] for rows in lists]
+    rows = [r for rs in split for r in rs if len(r) > 1]
+    size = lambda i, most: min(most, max([len(strip_ansi(r[i])) for r in rows] or [0]))
+    wide = [size(5, 46), size(6, 28)] + [size(i, 24) for i in (7, 8, 9, 10)]
+    over = sum(w + 2 for w in wide) - room   # a narrow popup: the folder gives way first, then the branch
+    for i, least in ((0, 24), (1, 12)):
+        less = max(0, min(over, wide[i] - least))
+        wide[i] -= less
+        over -= less
+    first = max(wide[0], 24)
+    out = []
+    for rs in split:
+        done = []
+        for r in rs:
+            if len(r) > 1:
+                name = fit(r[1], min(first, len(strip_ansi(r[1]))))
+                rule = first - len(strip_ansi(name)) - 1
+                line = "  ".join([fit(r[5], first, True)] + [fit(c, w) for c, w in zip(r[6:11], wide[1:]) if w])
+                r = [r[0], name, (" " + fg("#504945") + "─" * rule + OFF) if rule > 0 else " " * (rule + 1),
+                     "  ", r[2], "  ", r[3], r[4], line, "  ", r[11]]
+            done.append("".join(r))
+        out.append(done)
     return out
 
 
@@ -1191,23 +1247,17 @@ def cmd_list():
 
     def two_lines(acct, state, name, when, cwd, root, extra=(), word=""):
         glyph, colour, says = LOOK[state]
-        nm = name[:38]
-        top = "%s %s%s%s %s %s%s%s %s%s%s %s%4s%s  %s%s%s" % (
-            tag(acct), fg(colour, "1;"), glyph, OFF, fg(ORANGE, "1;") + "+" + OFF if in_scratch(cwd) else " ",
-            fg(colour, "1;"), nm, OFF, fg("#504945"), "─" * (39 - len(nm)), OFF,
-            DIM, age(when) if when else "", OFF, fg(colour) if state in ("blocked", "working") else DIM, word or says, OFF)
-        where = standing(cwd, root, found.get(root), prs) + list(extra)
-        folder, rest = short(root), len(strip_ansi("   ".join(where)))
-        if len(folder) + 3 + rest > room and folder.count("/") > 2:   # a narrow popup: the end says most
-            folder = "…/" + "/".join(folder.split("/")[-2:])
-        return top + BREAK + edge + "    " + (OFF + "   ").join([fg(BLUE) + folder] + where) + OFF
+        return CELL.join([
+            "%s %s%s%s %s " % (tag(acct), fg(colour, "1;"), glyph, OFF, fg(ORANGE, "1;") + "+" + OFF if in_scratch(cwd) else " "),
+            fg(colour, "1;") + name, DIM + (age(when) if when else "").ljust(4) + OFF,
+            (fg(colour) if state in ("blocked", "working") else DIM) + (word or says) + OFF, BREAK + edge + "    ",
+            fg(BLUE) + short(root)] + standing(cwd, root, found.get(root), prs) + (list(extra) or ["", ""])) + OFF
 
     def session(acct, r, name=""):
         cwd = os.path.realpath(r.get("cwd") or HOME)
         state = "idle" if r["line"] == NOTHING else r.get("state") if r.get("state") in LOOK else "done"
-        size = context_size(acct, r.get("sessionId", ""))
-        extra = [DIM + "context %dk" % round(size / 1000)] if size else []
-        extra += [DIM + shells[r["id"]]] if r["id"] in shells else []
+        left = context_left(acct, r.get("sessionId", ""))
+        extra = ["" if left is None else (fg("#ea6962") if left < 10 else fg(YELLOW) if left < 25 else DIM) + "%3d%% left" % left, DIM + shells[r["id"]] if r["id"] in shells else ""]
         own = r.get("name") or r["id"]
         return "attach\t%s\t%s\t%s\t%s\t%s\t%s" % (
             acct, r["id"], two_lines(acct, state, own if name in ("", own) else "%s (%s)" % (name, own), r["used"], cwd, root_of(cwd), extra),
@@ -1298,6 +1348,7 @@ def cmd_list():
     bits += ["%d projects" % len(projects)] + (["%d to tidy" % len(go)] if go else [])
     label = " hq · INDEX · " + " · ".join(bits) + " "
 
+    rows_all, rows_full, rows_short = columns([rows_all, rows_full, rows_short], room)
     write(CACHE + "/all", "\n".join(rows_all) + "\n")
     write(CACHE + "/full", "\n".join(rows_full) + "\n")
     write(CACHE + "/short", "\n".join(rows_short) + "\n")

@@ -79,7 +79,7 @@ ok "before its command has ended"        '[[ $(cat "$HQ_STATE/$sid") == permissi
 ok "a finished turn is waiting"          'until_ok 40 "[[ \$(state) == waiting ]]"'
 log="$cfg/projects/$(slug "$dir")/$sid.jsonl"
 ok "the conversation is where hq looks"  '[[ -s $log ]]'
-ok "the INDEX shows the size of its context" '"$hq" _refresh x | grep "$id" | grep -qE "context [1-9][0-9]*k"'
+ok "the INDEX says how much context is left" '"$hq" _refresh x | grep "$id" | grep -qE "[0-9]+% left"'
 export HQ_ACCOUNTS; HQ_ACCOUNTS=$(printf 'smoke\t%s\t#7daea3\t%s\t%s' "$cfg" "$tmp/code/scratch" "$tmp/code")
 ok "and the preview what it said"        'python3 -I "$root/lib/hqlib.py" preview attach smoke "$id" "$HOME" "$sid" | grep -qi marmalade'
 lib() { HQ_ACCOUNTS=$'smoke\t'"$cfg"$'\t#7daea3\t'"$tmp/code/scratch"$'\t'"$tmp/code" HQ_CODE="$tmp/code" python3 -I "$root/lib/hqlib.py" "$@"; }

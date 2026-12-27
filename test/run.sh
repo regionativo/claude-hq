@@ -193,9 +193,13 @@ state working
 ok "a working one says so"               'row | grep -q "◐ .*working@"'
 state blocked
 ok "and one that waits for you"          'row | grep -q "● .*needs you@"'
-echo '{"type":"assistant","message":{"usage":{"input_tokens":2,"cache_read_input_tokens":40000,"cache_creation_input_tokens":1500,"output_tokens":9},"content":[{"type":"text","text":"Which colour?"}]}}' >> "$log"
+echo '{"type":"assistant","message":{"model":"claude-opus-5-6","usage":{"input_tokens":2,"cache_read_input_tokens":40000,"cache_creation_input_tokens":1500,"output_tokens":9},"content":[{"type":"text","text":"Which colour?"}]}}' >> "$log"
 echo '{"type":"assistant","isSidechain":true,"message":{"usage":{"input_tokens":900000},"content":[]}}' >> "$log"
-ok "it has the size of its context"      'row | grep -q "@.*~/desk .*context 42k"'
+ok "it says how much context is left"   'row | grep -q "@.*~/desk .*89% left"'
+cp ~/.claude/settings.json ~/settings.was
+python3 -c 'import json,os; p=os.path.expanduser("~/.claude/settings.json"); d=json.load(open(p)); d["modelSettings"]={"claude-opus-5-6":{"autoCompactWindow":100000}}; json.dump(d,open(p,"w"))'
+ok "by your own /autocompact, if set"    'row | grep -q " 38% left"'
+mv ~/settings.was ~/.claude/settings.json
 printf '%s\n' '{"type":"user","message":{"content":"\n\n<pasted_content id=\"ab\">\npaint the\nwalrus\n</pasted_content>"}}' '{"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued"}}' "$(grep Which "$log" | tail -1)" > "$HOME/pasted.jsonl"
 mkdir -p "$proj/pasted"; cp "$HOME/pasted.jsonl" "$proj/pasted/pasted.jsonl"
 ok "the preview has what you pasted, not Claude's summary" 'lib preview attach me x "$HOME" pasted | plain | tr "\n" " " | grep -q "you *paint the *walrus *claude *Which colour"'
@@ -204,6 +208,9 @@ short() { "$hq" _refresh | plain | tr "\037" "@"; }
 # which heading a target is under, and the order of the targets
 under() { short | awk -F'\t' -v id="$1" 'match($4, /(PINNED|RECENT)@/) {h = substr($4, RSTART, RLENGTH - 1)} $3 == id {print h}'; }
 z="$HOME/code/apps/zebra" a="$HOME/code/work/acme"
+# the column each folder's branch or context starts at, over all rows: one of each
+at() { short | tr "@" "\n" | cut -f1 | grep -E "^ *~/" | awk -v w="$1" 'i = index($0, w) {print i}' | sort -u | wc -l; }
+ok "they line up in a column"        '[[ $(at left) -eq 1 ]]'
 ok "nothing is pinned to begin with"     '[[ $(under "$z") == RECENT ]] && ! short | grep -q PINNED'
 "$hq" pin "$z" >/dev/null; (cd "$HOME/desk" && "$hq" pin >/dev/null)
 ok "a pinned project goes to the top"    '[[ $(under "$z") == PINNED ]] && short | head -2 | grep -q "	$z	"'
@@ -220,8 +227,8 @@ cp "$HOME/pins" "$HQ_STATE/pins"
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 t set-environment -g FAKE_ATTACH 100; t respawn-pane -k -t "$main" "$hq" home
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
-t send-keys -t "$main" -l 42k; sleep 1
-ok "where it is has a line of its own"   'until_ok "t capture-pane -p -t $main | grep -A1 \"● .*needs you\" | grep -q \"~/desk .*context 42k\""'
+t send-keys -t "$main" -l "89%"; sleep 1
+ok "where it is has a line of its own"   'until_ok "t capture-pane -p -t $main | grep -A1 \"● .*needs you\" | grep -q \"~/desk .*89% left\""'
 ok "the pane below has the conversation" 'until_ok "t capture-pane -p -t $main | grep -A9 \"^ *you\" | grep -q \"Which colour?\""'
 t send-keys -t "$main" C-f; ok "ctrl-f pins it"   'until_ok "grep -q /desk\$ $HQ_STATE/pins"'; sleep 1
 t send-keys -t "$main" C-f; ok "and unpins it"    'until_ok "! grep -q /desk\$ $HQ_STATE/pins"'; sleep 1
@@ -277,7 +284,7 @@ ok "nor a branch made today, or develop" '! can fresh && ! can develop'
 ok "the INDEX says so in one line"       'short | grep -q "✦ .*tidy up .*2 merged worktrees"'
 g commit --allow-empty -m later; g remote add origin git@github.com:me/zebra.git; g checkout --ignore-other-worktrees open
 HQ_GH="$HOME/gh" lib prs
-ok "the branch, ahead and behind, and its PR" '"$hq" _refresh x | plain | grep "	$z	" | grep -q "open ↑1 ↓1 .*PR #7 draft"'
+ok "the branch, ahead and behind, and its PR" '"$hq" _refresh x | plain | grep "	$z	" | grep -q "open  *↑1 ↓1  *PR #7 draft"'
 g checkout main
 sha=$(git -C "$z" rev-parse squashed)
 t new-window -t hq: -n tidy "$hq tidy"
