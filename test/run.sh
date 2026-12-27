@@ -27,7 +27,7 @@ HQ_HOME=~/desk
 HQ_HOME_NAME=lobby
 HQ_NOTES=~/notes.json
 C
-echo '{"~/code/apps/zebra": {"status": "active", "description": "Stripes."}, "~/code/node_modules/nope": {"status": "active"}}' > "$HOME/notes.json"
+echo '{"~/code/apps/zebra": {"status": "active", "description": "Stripes. A description that needs the width of the pane, more than the eighty columns that some tools assume."}, "~/code/node_modules/nope": {"status": "active"}}' > "$HOME/notes.json"
 
 # accounts
 ok "a folder picks its account"          '[[ $("$hq" account ~/code/work/acme) == work && $("$hq" account ~/code/workshop) == me ]]'
@@ -213,7 +213,9 @@ state blocked
 cp "$HOME/walrus.jsonl" "$log"; rm "$HQ_STATE/$msid.put"
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 t set-environment -g FAKE_ATTACH 100; t respawn-pane -k -t "$main" "$hq" home
-until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1; t send-keys -t "$main" -l walrus; sleep 1
+until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
+ok "rows use the width of the pane"      'grep -q "Stripes.*some tools assume" ~/.cache/hq/all && ! "$hq" _refresh x | grep -q "Stripes.*some tools assume"'
+t send-keys -t "$main" -l walrus; sleep 1
 ok "each on a line of its own"           'until_ok "t capture-pane -p -t $main | grep -A1 \"“paint the walrus”\" | grep -q \"? Which colour?\""'
 put() { [[ -e $HQ_STATE/$msid.put ]] && grep -q "$1" "$HQ_STATE/$msid.put"; }
 t send-keys -t "$main" C-y; ok "ctrl-y marks it handled" 'until_ok "put handled"'; sleep 1
