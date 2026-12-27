@@ -36,15 +36,23 @@ With [tpm](https://github.com/tmux-plugins/tpm), `set -g @plugin 'regionativo/cl
 
 ## Keys
 
-The INDEX sorts sessions by whose turn it is:
+The INDEX has your **pinned** projects first, then every session and project, each the last used first. `ctrl-f` pins a project or unpins it. Pin as many as you like: the seven used last are shown, and `ctrl-a` or a search finds the rest. A pinned project with sessions shows the latest one, so enter takes you back to it.
 
-- **Your move** (yellow): Claude asked something, or left you a next step. The step comes from the recap Claude Code writes when you've been away, and goes once you write in that session, or once git says the branch it wanted merged is merged. `ctrl-y` marks one as handled and `ctrl-l` hides it until tomorrow; both come back early if something happens in them.
-- **Working** (green), with what you asked, in quotes.
-- **Nothing left.**
+Every row is two lines. The first is the name, when it was last used, and its state:
 
-Each takes as many lines as it needs, so you know the whole story without opening it: what the session is about, what led up to the question, the question or next step, and its branch if that isn't merged yet. An orange `+` means it runs in a scratchpad. Projects say what they are (from your notes or their README), what is left in them (commits to push, branches not merged, uncommitted files, to-dos) and what your last conversation there was about. "To pull" is as fresh as your last `git fetch`.
+| | |
+|---|---|
+| `●` yellow | Claude asked something, or needs your permission |
+| `◐` green | working |
+| `✓` | done |
+| `○` | open, nothing asked yet |
+| `·` | a project with no session |
 
-**To tidy** is one line, there only when something can go without losing anything: branches whose work is in the main branch (squash merges too), their worktrees, and scratchpads untouched for a month. Enter lists them, all marked; enter again clears them. It leaves alone any worktree with uncommitted files, files only git ignores (such as `.env`), or a session in it, and says why. Branches can be brought back with the commands in `~/.local/state/hq/tidied.log`, and scratchpads go to the Trash. `hq tidy` does the same from a shell. Branches on GitHub are never touched.
+An orange `+` means it is a scratchpad. The second line is where it is: folder, branch (`↑` commits the main branch doesn't have, `↓` commits it is missing), uncommitted files, pull request, how much context is left before Claude compacts the conversation (Claude's default, or your `/autocompact` size), and any shells. The pane at the bottom has the last thing you said and Claude's answer.
+
+Pull requests need [`gh`](https://cli.github.com), logged in. hq asks GitHub for yours at most once a minute, when you look at the INDEX; `HQ_GH=off` in the config stops that. "To pull" is as fresh as your last `git fetch`.
+
+**Tidy up**, at the end of the list, is there only when something can go without losing anything: branches whose work is in the main branch (squash merges too), their worktrees, and scratchpads untouched for a month. Enter lists them, all marked; enter again clears them. It leaves alone any worktree with uncommitted files, files only git ignores (such as `.env`), or a session in it, and says why. Branches can be brought back with the commands in `~/.local/state/hq/tidied.log`, and scratchpads go to the Trash. `hq tidy` does the same from a shell. Branches on GitHub are never touched.
 
 ![The INDEX: running sessions first, then scratchpads and projects, with a preview below](docs/index.svg)
 
@@ -53,7 +61,7 @@ Each takes as many lines as it needs, so you know the whole story without openin
 | `enter` | open the session, or start one in the project |
 | `ctrl-p` | new scratchpad, named after what you typed |
 | `ctrl-o` | promote a scratchpad to a project |
-| `ctrl-y` / `ctrl-l` | handled / not today |
+| `ctrl-f` | pin the project, or unpin it |
 | `ctrl-s` | search past conversations |
 | `alt-enter` | open the session in a popup |
 | `ctrl-x` / `ctrl-d` | stop a session / clear a finished one |
@@ -101,7 +109,7 @@ account work     ~/.claude-work "#d8a657" ~/code/work
 
 - **Trust prompts.** Claude asks you to trust each new git repo once. A background session can't show that prompt, so hq opens an ordinary one: accept it, type `/exit`, and your session starts.
 - **How far back search goes.** Claude Code deletes conversations after 30 days unless you raise `cleanupPeriodDays` in its settings.
-- **What it stores.** Everything stays on your machine. The search data (`~/.cache/hq`) is a copy of what was said in your conversations, across all your accounts, readable only by you.
+- **What it stores.** Everything stays on your machine; the only thing hq asks the network for is your list of pull requests. The search data (`~/.cache/hq`) is a copy of what was said in your conversations, across all your accounts, readable only by you.
 - **What promote moves.** Claude files conversations by folder path, so promote also moves that folder's entry in Claude's `projects` directory. This is an internal layout, and a Claude Code update could change it.
 - **Name clash.** Homebrew has an unrelated `hq` (an HTML tool). If you use it, link this one under another name.
 

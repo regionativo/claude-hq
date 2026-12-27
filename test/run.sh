@@ -26,15 +26,23 @@ HQ_NOTIFY=off
 HQ_HOME=~/desk
 HQ_HOME_NAME=lobby
 HQ_NOTES=~/notes.json
+HQ_GH=~/gh
 C
-echo '{"~/code/apps/zebra": {"status": "active", "description": "Stripes. A description that needs the width of the pane, more than the eighty columns that some tools assume."}, "~/code/node_modules/nope": {"status": "active"}}' > "$HOME/notes.json"
+cat > "$HOME/gh" <<'G'
+#!/bin/sh
+echo '{"data":{"viewer":{"pullRequests":{"nodes":[{"number":7,"state":"OPEN","isDraft":true,"headRefName":"open","repository":{"nameWithOwner":"Me/Zebra"}}]}}}}'
+G
+chmod +x "$HOME/gh"
+echo '{"~/code/apps/zebra": {"status": "active", "description": "Stripes."}, "~/code/node_modules/nope": {"status": "active"}}' > "$HOME/notes.json"
 
 # accounts
 ok "a folder picks its account"          '[[ $("$hq" account ~/code/work/acme) == work && $("$hq" account ~/code/workshop) == me ]]'
 
+lib() { HQ_ACCOUNTS=$'me\t'"$HOME/.claude"$'\t#7daea3\t'"$HOME/code/scratch"$'\t'"$HOME/code" python3 -I "$root/lib/hqlib.py" "$@"; }
+
 # the list
-"$hq" _refresh x | plain > "$HOME/list"
-ok "repos are listed on their account"   'grep -q "^new	me	$HOME/code/apps/zebra	.*Stripes" "$HOME/list" && grep -q "^new	work	$HOME/code/work/acme	" "$HOME/list"'
+"$hq" _refresh x | plain | tr "\037" "@" > "$HOME/list"
+ok "repos are listed on their account"   'grep -q "^new	me	$HOME/code/apps/zebra	.*zebra" "$HOME/list" && grep -q "^new	work	$HOME/code/work/acme	" "$HOME/list"'
 ok "the home folder is findable by name"  'grep -q "^new	me	$HOME/desk	.*lobby" "$HOME/list"'
 ok "ignored folders are not"             '! grep -q nope "$HOME/list"'
 
@@ -56,13 +64,13 @@ until_ok "t capture-pane -p -t hq:control | grep -q 'claude ›'"; sleep 1
 # a session you only opened is not waiting on you; one that asked something is
 talk=$(ls "$HOME"/.claude/projects/*/"$sid.jsonl")
 row() { "$hq" _refresh x | plain | grep "^attach	me	$id	"; }
-ok "every row names its account"         '[[ $(row) == *"	 me   "* ]] && grep -q "	 work  ◦ " "$HOME/list"'
+ok "every row names its account"         '[[ $(row) == *"	 me   "* ]] && grep -q "	 work  · " "$HOME/list"'
 ok "a scratchpad's session is marked"    '[[ $(row) == *"○ + my-idea "* ]] && "$hq" _refresh x | plain | grep -q "○   lobby "'
-ok "an unused session is not waiting"    '[[ $(row) == *"○ "*"nothing asked yet"* ]] && grep -q "2 nothing left" ~/.cache/hq/label && ! grep -q "your move" ~/.cache/hq/label'
+ok "an unused session is not waiting"    '[[ $(row) == *"○ "*"nothing asked yet"* ]] && grep -q "2 not started" ~/.cache/hq/label && ! grep -q "needs* you" ~/.cache/hq/label'
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}' > "$talk"
-ok "one stopped at its first tool call is" '[[ $(row) == *"● "*"! needs your permission"* ]]'
+ok "one stopped at its first tool call is" '[[ $(row) == *"● "*"needs you"* ]]'
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Which one?\n```\nls\n```"}]}}' > "$talk"
-ok "and so is one that asked something"  '[[ $(row) == *"● "*"Which one?"* ]] && grep -q "1 your move" ~/.cache/hq/label'
+ok "and so is one that asked something"  '[[ $(row) == *"● "*"needs you"* ]] && grep -q "1 needs you" ~/.cache/hq/label'
 : > "$talk"
 
 # hooks
@@ -142,7 +150,8 @@ for r in rows:
     if r["id"] == ident:
         r.pop("pid", None); r["state"] = "done"; r["startedAt"] = (time.time() - float(days) * 86400) * 1000
         log = "%s/.claude/projects/%s/%s.jsonl" % (os.environ["HOME"], "".join(c if c.isalnum() else "-" for c in r["cwd"]), r["sessionId"])
-        os.utime(log, (r["startedAt"] / 1000,) * 2)
+        for f in (log, "%s/%s.opened" % (os.environ["HQ_STATE"], ident)):
+            os.utime(f, (r["startedAt"] / 1000,) * 2)
 json.dump(rows, open(db, "w"))
 P
 "$hq" _refresh > "$HOME/short"; "$hq" _refresh x > "$HOME/all"; }
@@ -179,48 +188,50 @@ json.dump(rows, open(db, "w"))
 P
 }
 row() { "$hq" _refresh x | plain | grep "^attach	me	$many	" | tr "\037" "@"; }
+log=$(ls "$proj"/*/"$msid.jsonl")
 state working
-ok "it says what you asked"              'row | grep -q "“paint the walrus”" && row | grep -q "now: Which" && ! row | grep -q "? Which"'
+ok "a working one says so"               'row | grep -q "◐ .*working@"'
 state blocked
-ok "and what Claude asks, when it waits" 'row | grep -q "│ *“paint the walrus”@ *└ *? Which colour?"'
-log=$(ls "$proj"/*/"$msid.jsonl"); cp "$log" "$HOME/walrus.jsonl"
-state "done"
+ok "and one that waits for you"          'row | grep -q "● .*needs you@"'
+echo '{"type":"assistant","message":{"model":"claude-opus-5-6","usage":{"input_tokens":2,"cache_read_input_tokens":40000,"cache_creation_input_tokens":1500,"output_tokens":9},"content":[{"type":"text","text":"Which colour?"}]}}' >> "$log"
+echo '{"type":"assistant","isSidechain":true,"message":{"usage":{"input_tokens":900000},"content":[]}}' >> "$log"
+ok "it says how much context is left"   'row | grep -q "@.*~/desk .*89% left"'
+cp ~/.claude/settings.json ~/settings.was
+python3 -c 'import json,os; p=os.path.expanduser("~/.claude/settings.json"); d=json.load(open(p)); d["modelSettings"]={"claude-opus-5-6":{"autoCompactWindow":100000}}; json.dump(d,open(p,"w"))'
+ok "by your own /autocompact, if set"    'row | grep -q " 38% left"'
+mv ~/settings.was ~/.claude/settings.json
+printf '%s\n' '{"type":"user","message":{"content":"\n\n<pasted_content id=\"ab\">\npaint the\nwalrus\n</pasted_content>"}}' '{"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued"}}' "$(grep Which "$log" | tail -1)" > "$HOME/pasted.jsonl"
+mkdir -p "$proj/pasted"; cp "$HOME/pasted.jsonl" "$proj/pasted/pasted.jsonl"
+ok "the preview has what you pasted, not Claude's summary" 'lib preview attach me x "$HOME" pasted | plain | tr "\n" " " | grep -q "you *paint the *walrus *claude *Which colour"'
+rm -r "$proj/pasted"
 short() { "$hq" _refresh | plain | tr "\037" "@"; }
-under() { short | awk -F'\t' -v id="$many" 'match($4, /(YOUR MOVE|WORKING|NOTHING LEFT|TO TIDY|PROJECTS)@/) {h = substr($4, RSTART, RLENGTH - 1)} $3 == id {print h}'; }
-echo '{"type":"system","subtype":"away_summary","content":"You are painting a walrus. Next, pick a colour. (turn off recaps in /config)"}' >> "$log"
-ok "Claude's recap says what comes next" 'row | grep -q "│ *You are painting a walrus\.@ *└ *→ pick a colour\." && [[ $(under) == "YOUR MOVE" ]]'
-"$hq" _put handled "$many"
-ok "handled, it is off your list"        '[[ $(under) == "NOTHING LEFT" ]]'
-"$hq" _put handled "$many"
-ok "the same key takes that back"        '[[ $(under) == "YOUR MOVE" ]]'
-"$hq" _put later "$many"
-ok "not today hides it, search finds it" '[[ -z $(under) ]] && row | grep -q "back tomorrow"'
-python3 - "$HQ_STATE/$msid.put" <<'P'
-import json, sys
-d = json.load(open(sys.argv[1])); d["until"] = 1; json.dump(d, open(sys.argv[1], "w"))
-P
-ok "tomorrow it is back"                 '[[ $(under) == "YOUR MOVE" ]]'
-"$hq" _put later "$many"
-echo '{"type":"assistant","message":{"content":[{"type":"text","text":"The brush broke."}]}}' >> "$log"
-ok "and at once if something happens"    '[[ $(under) == "YOUR MOVE" ]]'
-echo '{"type":"user","message":{"content":"yes please"}}' >> "$log"
-ok "once you write, the step is gone"    '! row | grep -q "pick a colour" && row | grep -q "You are painting a walrus"'
-echo '{"type":"system","subtype":"away_summary","content":"The walrus is painted, and nothing is waiting on you. Next, frame it."}' >> "$log"
-ok "nothing left is not a move"          '[[ $(under) == "NOTHING LEFT" ]]'
-echo '{"type":"user","message":{"content":"now forget the walrus and paint a very small teapot"}}' >> "$log"
-ok "a new request says it better"        'row | grep -q "“now forget the walrus and paint a very small teapot”"'
-state blocked
-cp "$HOME/walrus.jsonl" "$log"; rm "$HQ_STATE/$msid.put"
+# which heading a target is under, and the order of the targets
+under() { short | awk -F'\t' -v id="$1" 'match($4, /(PINNED|RECENT)@/) {h = substr($4, RSTART, RLENGTH - 1)} $3 == id {print h}'; }
+z="$HOME/code/apps/zebra" a="$HOME/code/work/acme"
+# the column each folder's branch or context starts at, over all rows: one of each
+at() { short | tr "@" "\n" | cut -f1 | grep -E "^ *~/" | awk -v w="$1" 'i = index($0, w) {print i}' | sort -u | wc -l; }
+ok "they line up in a column"        '[[ $(at left) -eq 1 ]]'
+ok "nothing is pinned to begin with"     '[[ $(under "$z") == RECENT ]] && ! short | grep -q PINNED'
+"$hq" pin "$z" >/dev/null; (cd "$HOME/desk" && "$hq" pin >/dev/null)
+ok "a pinned project goes to the top"    '[[ $(under "$z") == PINNED ]] && short | head -2 | grep -q "	$z	"'
+ok "or its latest session, if it has one" '[[ $(under "$many") == PINNED ]]'
+touch -t 203001010000 "$HQ_STATE/$many.opened"
+ok "the last used is first"              '[[ $(short | head -1 | cut -f3) == "$many" ]]'
+rm "$HQ_STATE/$many.opened"
+"$hq" pin "$HOME/desk" >/dev/null
+ok "unpinned, it is back with the rest"  '[[ $(under "$many") == RECENT ]]'
+cp "$HQ_STATE/pins" "$HOME/pins"
+for n in 1 2 3 4 5 6 7 8; do mkdir -p "$HOME/many/p$n"; "$hq" pin "$HOME/many/p$n" >/dev/null; done
+ok "seven pins show, a search has all"   '[[ $(short | awk -F"\t" "/RECENT@/ {exit} \$1 != \"more\"" | wc -l) -eq 7 ]] && short | grep -q "2 more pinned" && [[ $("$hq" _refresh x | grep -c "	$HOME/many/p") == 8 ]]'
+cp "$HOME/pins" "$HQ_STATE/pins"
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 t set-environment -g FAKE_ATTACH 100; t respawn-pane -k -t "$main" "$hq" home
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
-ok "rows use the width of the pane"      'grep -q "Stripes.*some tools assume" ~/.cache/hq/all && ! "$hq" _refresh x | grep -q "Stripes.*some tools assume"'
-t send-keys -t "$main" -l walrus; sleep 1
-ok "each on a line of its own"           'until_ok "t capture-pane -p -t $main | grep -A1 \"“paint the walrus”\" | grep -q \"? Which colour?\""'
-put() { [[ -e $HQ_STATE/$msid.put ]] && grep -q "$1" "$HQ_STATE/$msid.put"; }
-t send-keys -t "$main" C-y; ok "ctrl-y marks it handled" 'until_ok "put handled"'; sleep 1
-t send-keys -t "$main" C-l; ok "ctrl-l puts it off"      'until_ok "put later"'; sleep 1
-t send-keys -t "$main" C-l; ok "and takes that back"     'until_ok "! put later"'; sleep 1
+t send-keys -t "$main" -l "89%"; sleep 1
+ok "where it is has a line of its own"   'until_ok "t capture-pane -p -t $main | grep -A1 \"● .*needs you\" | grep -q \"~/desk .*89% left\""'
+ok "the pane below has the conversation" 'until_ok "t capture-pane -p -t $main | grep -A9 \"^ *you\" | grep -q \"Which colour?\""'
+t send-keys -t "$main" C-f; ok "ctrl-f pins it"   'until_ok "grep -q /desk\$ $HQ_STATE/pins"'; sleep 1
+t send-keys -t "$main" C-f; ok "and unpins it"    'until_ok "! grep -q /desk\$ $HQ_STATE/pins"'; sleep 1
 t send-keys -t "$main" Enter
 ok "enter opens that session"            'until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $many ]]"'
 t set-environment -gu FAKE_ATTACH
@@ -228,15 +239,15 @@ t set-environment -gu FAKE_ATTACH
 # promote, from a session that is stopped but still listed
 old="$proj/$(printf %s "$dir" | sed 's/[^A-Za-z0-9]/-/g')"
 echo '{"type":"user","cwd":"'"$dir"'","message":{"content":"the codeword is flibbertigibbet"}}' > "$old/$sid.jsonl"
-"$hq" stop me "$id"
+"$hq" stop me "$id"; "$hq" pin "$dir" >/dev/null
 printf 'idea\n' | "$hq" promote "$dir" >/dev/null 2>&1
 new="$HOME/code/apps/idea"
 ok "promote moves it and makes a repo"   '[[ -d $new/.git && ! -e $dir ]]'
 ok "with its conversation, not a copy"   '[[ $(ls "$proj/$(printf %s "$new" | sed "s/[^A-Za-z0-9]/-/g")") == "$sid.jsonl" && ! -e $old ]]'
+ok "a pin moves with it"                 'grep -qx "$new" "$HQ_STATE/pins" && ! grep -qx "$dir" "$HQ_STATE/pins"'
 ok "and adds a note"                     'grep -q "~/code/apps/idea" ~/notes.json && python3 -m json.tool ~/notes.json >/dev/null'
 
 # tidying up, in a repo with one branch of every kind
-lib() { HQ_ACCOUNTS=$'me\t'"$HOME/.claude"$'\t#7daea3\t'"$HOME/code/scratch"$'\t'"$HOME/code" python3 -I "$root/lib/hqlib.py" "$@"; }
 z="$HOME/code/apps/zebra"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 g() { git -C "$z" "$@" >/dev/null 2>&1; }
@@ -270,8 +281,11 @@ ok "or that Claude is using"             '! can held && lib tidy-kept | grep -q 
 ok "or that a session works in"          '! can in-use && lib tidy-kept | grep -q "in-use: the session"'
 ok "or with work of its own"             '! can open'
 ok "nor a branch made today, or develop" '! can fresh && ! can develop'
-ok "the INDEX says so in one line"       'short | grep -q "TO TIDY@.*2 merged worktrees"'
-ok "and what is not merged"              'short | grep "	$z	" | grep -q "not merged: .*open ↑1"'
+ok "the INDEX says so in one line"       'short | grep -q "✦ .*tidy up .*2 merged worktrees"'
+g commit --allow-empty -m later; g remote add origin git@github.com:me/zebra.git; g checkout --ignore-other-worktrees open
+HQ_GH="$HOME/gh" lib prs
+ok "the branch, ahead and behind, and its PR" '"$hq" _refresh x | plain | grep "	$z	" | grep -q "open  *↑1 ↓1  *PR #7 draft"'
+g checkout main
 sha=$(git -C "$z" rev-parse squashed)
 t new-window -t hq: -n tidy "$hq tidy"
 ok "tidy has them all marked"            'until_ok "t capture-pane -p -t hq:tidy | grep -q \"(2)\""'

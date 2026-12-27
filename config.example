@@ -11,7 +11,8 @@ HQ_CODE=~/code
 # More folders to search for git repos, separated by colons (default: HQ_CODE).
 #HQ_ROOTS=~/code:~/work
 
-# Folders that always stay at the top of the project list (default: HQ_HOME).
+# Folders that start out pinned to the top of the INDEX. Once you pin or unpin
+# something there (ctrl-f), hq keeps the list itself, in ~/.local/state/hq/pins.
 #HQ_PINNED=~/code:~/dotfiles
 
 # Folder names to skip when looking for repos.
@@ -30,6 +31,9 @@ HQ_CODE=~/code
 
 # Desktop notifications when a background session starts waiting on you.
 #HQ_NOTIFY=off
+
+# Pull requests in the INDEX come from GitHub's own tool, gh. To do without:
+#HQ_GH=off
 
 # More than one Claude account? Name them:
 #   account NAME CLAUDE_CONFIG_DIR [COLOR] [FOLDER]
