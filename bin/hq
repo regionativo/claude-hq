@@ -27,7 +27,7 @@
 #            what you typed                   ctrl-t  start on the next account
 #   alt-enter  open the session in a popup    ctrl-x  stop a session
 #   ctrl-a   show every project               ctrl-d  clear a finished one
-#   ctrl-f   pin the project, or unpin it
+#   ctrl-v   pin the project, or unpin it
 #   ctrl-r   refresh
 # Type a folder path that isn't listed and press enter to start a session there.
 # Inside a session, ctrl-z leaves it running and brings the INDEX back.
@@ -637,7 +637,7 @@ search() {  # search MODE [QUERY]: returns 130 when left with esc
 # shellcheck disable=SC2155  # these only hold text; nothing can fail
 choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
   local mode=$1 out query key sel action acct target cwd name sid d
-  local keys='enter open · ^f pin · ^p scratchpad · ^s search conversations · ^o promote · ^x stop · ^d clear · ^a all'
+  local keys='enter open · ^v pin · ^p scratchpad · ^s search conversations · ^o promote · ^x stop · ^d clear · ^a all'
   local hint_t="change-footer:only one account is set up (see $(tilde "$HQ_CONFIG"))"
   if (( ${#ACCT_NAMES[@]} > 1 )); then
     keys="$keys · ^t other account"
@@ -671,7 +671,7 @@ choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
         --bind "ctrl-t:transform:$on_t" --bind "ctrl-o:transform:$on_o" \
         --bind "ctrl-x:execute-silent($me stop {2} {3})+reload($me _refresh {q} | fzf_rows)" \
         --bind "ctrl-d:execute-silent($me _rm {2} {3})+reload($me _refresh {q} | fzf_rows)" \
-        --bind "ctrl-f:execute-silent([ -n {5} ] && $me pin {5})+reload($me _refresh {q} | fzf_rows)" \
+        --bind "ctrl-v:execute-silent([ -n {5} ] && $me pin {5})+reload($me _refresh {q} | fzf_rows)" \
         --bind "ctrl-r:reload($me _refresh {q} | fzf_rows)" --bind 'tab:down,btab:up' \
         --preview "$PYLIB preview {1} {2} {3} {5} {7}" --preview-window "$where")
   (( $? == 130 )) && return 130
