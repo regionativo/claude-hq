@@ -1,8 +1,8 @@
 """hqlib.py: the data side of hq. Python 3.9+, standard library only.
 
-    list                  build the INDEX's rows: CACHE/all (every row),
-                          CACHE/short (the default view) and CACHE/label (the
-                          counts); prints CACHE/short. Tab-separated rows:
+    list                  build the INDEX's rows: CACHE/short (the default view),
+                          CACHE/full (every row), CACHE/all (the same without
+                          headings, for searching) and CACHE/label (the counts); prints CACHE/short. Tab-separated rows:
                           ACTION ACCOUNT TARGET DISPLAY CWD NAME SESSION_ID
                           (BREAK in DISPLAY starts a new line on screen)
     preview ACTION ACCOUNT TARGET CWD SESSION_ID
@@ -10,6 +10,10 @@
     ids ACCOUNT DIR       ids of the background sessions in a folder
     latest ACCOUNT DIR    id of the newest saved conversation in a folder
     stale DAYS            scratchpads untouched that long
+    put handled|later ID  take a session off your list until something happens in it
+    tidy                  what can safely go: KEY, DISPLAY
+    tidy-kept             what is merged but has to stay, and why
+    tidy-do               remove those whose KEY is on stdin; prints scratchpads to trash
     index                 bring CACHE/search.json up to date
     search QUERY          conversations containing every word
     found ACCOUNT SESSION_ID QUERY    the preview of one of those
@@ -22,7 +26,7 @@
 
 bin/hq passes the configuration in HQ_* environment variables.
 """
-import concurrent.futures, fcntl, glob, json, os, re, shlex, subprocess, sys, textwrap, time
+import concurrent.futures, fcntl, glob, hashlib, json, os, re, shlex, subprocess, sys, textwrap, time
 
 HOME = os.path.expanduser("~")
 ENV = os.environ.get
@@ -55,7 +59,7 @@ BOLD = "\033[1m"
 DIM = fg("#928374")
 FAINT = fg("#665c54")
 TEXT = fg("#d4be98")
-ORANGE = "#e78a4e"
+ORANGE, YELLOW = "#e78a4e", "#d8a657"
 ORDER = {"blocked": 0, "working": 1, "done": 2, "idle": 3}
 GLYPH = {
     "blocked": fg("#d8a657", "1;") + "●" + OFF,
@@ -63,7 +67,6 @@ GLYPH = {
     "done": fg("#d3869b") + "✓" + OFF,
     "idle": DIM + "○" + OFF,      # open, but nothing asked yet
 }
-NAME_COLOUR = {"blocked": "#d8a657", "working": "#a9b665"}   # the rest: near white
 STATUS_DOT = {
     "active": "#a9b665", "maintain": "#89b482", "paused": "#e78a4e",
     "reference": "#7daea3", "snapshot": "#928374",
@@ -195,15 +198,15 @@ def is_open(r):
     return r.get("state") == "done" and not os.path.exists(mark)
 
 
-def open_sessions():
+def open_sessions(rows=None):
     """The sessions you haven't stopped or cleared. Claude ends the process of one that has
     been finished for a while and leaves it out of its own list ("active"), but it opens as before."""
-    rows = [r for r in background(agents()) if is_open(r)]
+    rows = [r for r in background(agents() if rows is None else rows) if is_open(r)]
     for r in rows:
         logs = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[r["acct"]], r.get("sessionId")))
         r["used"] = max([(r.get("startedAt") or 0) / 1000] + [mtime(f) for f in logs])
-        r["line"] = session_lines(r["acct"], r.get("sessionId", ""))[1]
-        r["about"], r["yours"] = about(r["acct"], r.get("sessionId", ""))
+        r["asked"], r["line"] = session_lines(r["acct"], r.get("sessionId", ""))
+        r["about"], r["yours"], r["next"] = about(r["acct"], r.get("sessionId", ""))
         # Claude calls a session "blocked" from the moment it opens, when all it
         # needs is a first prompt. That isn't waiting on you.
         if r.get("state") == "blocked" and r["line"] == NOTHING:
@@ -319,17 +322,22 @@ def session_lines(acct, sid):
     return asked, one_line(claude) if claude else "" if used else NOTHING
 
 
+NEXT = re.compile(r"(?:^|(?<=[.;,:])\s+)(?:(?:and|so|the)\s+)?next\b(?:\s+steps?\b)?(?:,|:|\s+(?:is|are)\b:?)?\s*", re.I)
+ALL_DONE = re.compile(r"\bnothing(?:'s| is| else is)? (?:left|waiting on you)\b", re.I)
+
+
 def about(acct, sid):
-    """What a session is about, and whether those are your words: Claude's own recap of it (Claude
-    Code writes one when you have been away), or a request you made since, if it says enough."""
+    """(what a session is about, whether those are your words, what you could do next). It comes from
+    Claude's own recap (Claude Code writes one when you have been away), or from a request you made
+    since, if it says enough. A next step is only as good as its recap: once you write, it is gone."""
     for log in glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[acct], sid))[:1] if sid else []:
         for nbytes in (400000, 4000000, 1 << 30):   # screenshots can push it far back
-            best = brief = ""
+            best = brief = then = ""
             yours = True
             try:
                 lines = tail_lines(log, nbytes)
             except OSError:
-                return "", False
+                return "", False, ""
             for l in lines:
                 if '"away_summary"' not in l and not re.search(r'"type":\s*"user"', l):
                     continue
@@ -339,7 +347,10 @@ def about(acct, sid):
                     continue
                 if e.get("subtype") == "away_summary":
                     text = re.sub(r"\s*\(turn off recaps in /config\)\s*$", "", str(e.get("content") or ""))
-                    text = re.split(r"(?<=[.;])\s+Next\b", re.sub(r"\s+", " ", text).strip())[0]
+                    text = re.sub(r"\s+", " ", text).strip()
+                    step = NEXT.search(text)
+                    then = text[step.end():] if step and not ALL_DONE.search(text) else ""
+                    text = (text[:step.start()] if step else text).rstrip(" ,") or text
                     best, yours = (text, False) if text else (best, yours)
                 elif e.get("type") == "user" and not e.get("isMeta") and not e.get("isCompactSummary"):
                     said = [t for t in texts(e) if t.strip()]
@@ -347,13 +358,62 @@ def about(acct, sid):
                     text = re.sub(r"\s+", " ", text).strip()
                     if not text or said[0].lstrip().startswith("<") or text.startswith("[Request interrupted"):
                         continue
-                    brief = text
+                    brief, then = text, ""
                     if len(text.split()) >= 8:   # "yes, do it" says nothing about the session
                         best, yours = text, True
             if best:
-                return best[:300], yours
-        return brief[:300], True
-    return "", False
+                return best[:300], yours, then[:300]
+        return brief[:300], True, ""
+    return "", False, ""
+
+
+def mark_of(row):
+    """Changes when you or Claude say something in the session, and at nothing else."""
+    return hashlib.sha1(("%s\0%s" % (row["asked"], row["line"])).encode()).hexdigest()
+
+
+def put_away(row):
+    """"handled" or "later" if you took this session off your list and nothing has happened in it since."""
+    try:
+        with open("%s/%s.put" % (STATE, row.get("sessionId"))) as f:
+            was = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    return was["how"] if was["mark"] == mark_of(row) and time.time() < (was["until"] or 1e12) else ""
+
+
+def cmd_put(how, ident):
+    for _, r in open_sessions():
+        if r["id"] != ident:
+            continue
+        path = "%s/%s.put" % (STATE, r["sessionId"])
+        if put_away(r) == how:   # the same key again takes it back
+            os.unlink(path)
+            return
+        t = time.localtime()
+        morning = time.mktime((t.tm_year, t.tm_mon, t.tm_mday + (t.tm_hour >= 5), 5, 0, 0, 0, 0, -1))
+        write(path, json.dumps({"how": how, "mark": mark_of(r), "until": morning if how == "later" else 0}))
+        cmd_seen(ident)
+
+
+def your_move(r, repo):
+    """What a session waits on you for, or "": a question, Claude's idea of what's next, or a reply you haven't read."""
+    if r.get("state") not in ("blocked", "done") or r["line"] == NOTHING:
+        return ""
+    if r["state"] == "blocked" and (not r["line"] or hook_state(r) == "permission"):
+        return "! needs your permission, or an answer"
+    if r["line"] and (r["state"] == "blocked" or (r["line"].endswith("?") and not r["next"])):
+        return "? " + r["line"]
+    if r["next"]:
+        # Merged since? Then git knows better than the recap.
+        named = [b for n, b in (repo or {}).get("branches", {}).items()
+                 if n == r["on"] or re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(n), r["next"] + " " + r["about"])]
+        if not (re.search(r"\bmerg", r["next"]) and named and all(b["merged"] for b in named)):
+            return "→ " + r["next"]
+    f = "%s/%s" % (STATE, r.get("sessionId"))
+    if hook_state(r) == "waiting" and mtime(f) > mtime(f + ".seen") and r["line"]:
+        return "new: " + r["line"]
+    return ""
 
 
 def branch(path):
@@ -366,6 +426,228 @@ def branch(path):
     except (OSError, ValueError):
         return ""
     return ref[len("ref: refs/heads/"):] if ref.startswith("ref: refs/heads/") else ref[:8]
+
+
+# --- git --------------------------------------------------------------------
+# Where a repo stands, in words you can act on. It only reads what is on disk:
+# "to pull" is as fresh as your last fetch.
+
+def git(path, *args):
+    """What git prints, or None if it fails."""
+    try:
+        r = subprocess.run(["git", "--no-optional-locks", "-C", path] + list(args), timeout=10,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.decode("utf-8", "replace").rstrip("\n") if r.returncode == 0 else None
+
+
+def repo_of(path):
+    """The main folder of the repo a folder is in, also from one of its worktrees; "" if none."""
+    while path and path != "/":
+        dot = path + "/.git"
+        if os.path.isdir(dot):
+            return path
+        if os.path.isfile(dot):
+            try:
+                inside = os.path.join(path, open(dot, encoding="utf-8").read().partition("gitdir:")[2].strip())
+            except (OSError, ValueError):
+                return ""
+            return os.path.normpath(inside.partition("/.git/worktrees/")[0]) if "/.git/worktrees/" in inside else ""
+        path = os.path.dirname(path)
+    return ""
+
+
+def changes(path):
+    """(changed files, files in conflict); Claude's own folder doesn't count."""
+    rows = [l for l in (git(path, "status", "--porcelain") or "").splitlines() if not l.startswith("?? .claude/")]
+    return len(rows), sum(1 for l in rows if re.match(r"U.|.U|AA|DD", l))
+
+
+def look(path, cache):
+    """{"base", "branches": {name: {"sha", "ahead", "merged", "tree"}}, "push", "pull", "changes", "conflicts"} of a repo."""
+    refs = git(path, "for-each-ref", "--format=%(refname)%09%(objectname)%09%(upstream:track,nobracket)%09%(worktreepath)%09%(symref)",
+               "refs/heads", "refs/remotes/origin")
+    if refs is None:
+        return None
+    heads, remote, tracks, main = {}, {}, {}, ""
+    for l in refs.splitlines():
+        ref, sha, track, tree, sym = (l.split("\t") + [""] * 4)[:5]
+        if ref == "refs/remotes/origin/HEAD":
+            main = sym[len("refs/remotes/origin/"):]
+        elif ref.startswith("refs/heads/"):
+            heads[ref[len("refs/heads/"):]] = (sha, tree)
+            tracks[ref[len("refs/heads/"):]] = track
+        else:
+            remote[ref[len("refs/remotes/origin/"):]] = sha
+    base = next((b for b in (main, "main", "master") if b in heads), "")
+    out = {"base": base, "branches": {}, "push": 0, "pull": 0}
+    out["changes"], out["conflicts"] = changes(path)
+    if not base:
+        return out
+    count = lambda word: int((re.search(word + r" (\d+)", tracks[base]) or [0, 0])[1])
+    out["push"], out["pull"] = count("ahead"), count("behind")
+    # Merged on GitHub counts too, before you pull.
+    bases = ["refs/heads/" + base] + (["refs/remotes/origin/" + base] if base in remote else [])
+    tips = "%s:%s" % (heads[base][0], remote.get(base, ""))
+    for name, (sha, tree) in heads.items():
+        if name == base:
+            continue
+        key = tips + ":" + sha
+        if key not in cache:
+            ahead = int(git(path, "rev-list", "--count", sha, *["^" + b for b in bases]) or 0)
+            # A squash merge leaves no trace in the history, but merging the branch again would change nothing.
+            cache[key] = [ahead, not ahead or any(
+                (git(path, "merge-tree", "--write-tree", b, sha) or "-") == git(path, "rev-parse", b + "^{tree}") for b in bases)]
+        ahead, merged = cache[key]
+        out["branches"][name] = {"sha": sha, "ahead": ahead, "merged": merged, "tree": tree, "used": key}
+    return out
+
+
+def look_all(folders):
+    """{repo: look()} of many repos at once. What it works out about a branch is kept until the branch or its base moves."""
+    try:
+        with open(CACHE + "/git.json") as f:
+            cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    before = len(cache)
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        out = dict(zip(folders, pool.map(lambda p: look(p, cache), folders)))
+    used = {b["used"] for r in out.values() if r for b in r["branches"].values()}
+    if len(cache) != before or len(used) < before:
+        write(CACHE + "/git.json", json.dumps({k: v for k, v in cache.items() if k in used}))
+    return {p: r for p, r in out.items() if r}
+
+
+def standing(repo):
+    """What is left to do in a repo, coloured only where it asks for something."""
+    todo = [n for n, b in repo["branches"].items() if not b["merged"]]
+    out = [fg("#ea6962") + "%d in conflict" % repo["conflicts"]] if repo["conflicts"] else []
+    out += [fg(YELLOW) + "%d to push" % repo["push"]] if repo["push"] else []
+    out += [fg(YELLOW) + (todo[0] if len(todo) == 1 else "%d branches" % len(todo)) + " not merged"] if todo else []
+    out += [DIM + "%d to pull" % repo["pull"]] if repo["pull"] else []
+    out += [DIM + "%d uncommitted" % repo["changes"]] if repo["changes"] else []
+    return out
+
+
+# --- tidying up ---------------------------------------------------------------
+# Only what can go without losing anything: branches whose work is in the main
+# branch, their worktrees, and scratchpads untouched for a month (to the Trash).
+
+LONG_LIVED = re.compile(r"(main|master|trunk|dev|develop|staging|production|gh-pages|release.*)$")
+REBUILT = re.compile(r"(^|/)(node_modules|\.venv|venv|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.build|build|dist|out|target|"
+                     r"\.next|\.turbo|\.cache|\.gradle|\.wrangler|coverage|\.DS_Store|types)/?$|\.(pyc|tsbuildinfo|log)$")
+STALE_DAYS = 30
+
+
+def why_keep(repo, name, b, in_use):
+    """Why a merged worktree has to stay, or ""."""
+    tree = os.path.realpath(b["tree"])
+    who = next((n for cwd, n in in_use if (cwd + "/").startswith(tree + "/")), "")
+    if who:
+        return "the session %s works in it; clear that first" % who
+    lock = next((l for block in (git(repo, "worktree", "list", "--porcelain") or "").split("\n\n")
+                 if block.startswith("worktree %s\n" % b["tree"]) for l in block.splitlines() if l.startswith("locked")), "")
+    pid = re.match(r"locked claude session .*\(pid (\d+)", lock)
+    if pid:
+        try:
+            os.kill(int(pid[1]), 0)
+            return "Claude is using it"
+        except ProcessLookupError:
+            pass   # left behind by a session that has ended
+        except PermissionError:
+            return "it is locked"
+    elif lock:
+        return "it is locked"
+    rows = git(b["tree"], "status", "--porcelain", "--ignored")
+    if rows is None:
+        return "git can't read it"
+    if any(not l.startswith("!!") for l in rows.splitlines()):
+        return "it has uncommitted files"
+    own = [l[3:] for l in rows.splitlines() if not REBUILT.search(l[3:].strip('"'))]
+    return "git ignores %s there, so it exists nowhere else" % own[0] if own else ""
+
+
+def cluttered(found, rows):
+    """([(kind, repo, name, sha, path)] that can go, [(repo, name, reason)] that has to stay)."""
+    go, stay = [], []
+    in_use = [(os.path.realpath(r["cwd"]), r.get("name") or "you have open there") for r in rows
+              if r.get("cwd") and (r.get("kind") != "background" or is_open(r))]
+    for repo, r in found.items():
+        for name, b in sorted(r["branches"].items()):
+            if not b["merged"] or LONG_LIVED.match(name) or b["tree"] == repo or os.path.realpath(b["tree"] or "/") == os.path.realpath(repo):
+                continue
+            # A branch with nothing in it may be one you just made.
+            if not b["ahead"] and time.time() - mtime("%s/.git/logs/refs/heads/%s" % (repo, name)) < 86400:
+                continue
+            why = why_keep(repo, name, b, in_use) if b["tree"] else ""
+            if why:
+                stay.append((repo, name, why))
+            else:
+                go.append(("worktree" if b["tree"] else "branch", repo, name, b["sha"], b["tree"]))
+    go.sort(key=lambda i: i[0] != "worktree")
+    return go + [("scratchpad", "", os.path.basename(p), "", p) for p, _ in stale(STALE_DAYS, [cwd for cwd, _ in in_use])], stay
+
+
+def stale(days, busy):
+    """[(scratchpad, last touched)] of those untouched that long, with no session."""
+    for acct in NAMES:
+        for p in sorted(glob.glob(glob.escape(SCRATCH[acct]) + "/*/")):
+            p = p.rstrip("/")
+            newest = touched(p)
+            if os.path.realpath(p) in busy or time.time() - newest < days * 86400:
+                continue
+            for base, _, files in os.walk(p):
+                newest = max([newest] + [mtime(os.path.join(base, f)) for f in files])
+            if time.time() - newest > days * 86400:
+                yield p, newest
+
+
+def every_repo():
+    ignored = set((ENV("HQ_IGNORE") or "").split())
+    out = [p for root in paths(ENV("HQ_ROOTS")) or [CODE] for p in repos(root)] + paths(ENV("HQ_PINNED"))
+    out += [p for p in load_notes() if not ignored & set(p.split("/"))]
+    return sorted({os.path.realpath(p) for p in out if os.path.isdir(p + "/.git")})
+
+
+def clutter():
+    rows = agents()
+    return cluttered(look_all(every_repo()), rows)
+
+
+def cmd_tidy():
+    for item in clutter()[0]:
+        kind, repo, name, sha, path = item
+        why = "untouched for %s, goes to the Trash" % age(touched(path)) if kind == "scratchpad" else "its work is in the main branch"
+        print("%s\t%s%-12s%s%s%-22s%s  %s%s%s%s" % (
+            json.dumps(item), DIM, kind, OFF, TEXT, os.path.basename(repo) or "scratch", OFF, BOLD + TEXT, name, OFF, DIM + "  " + why + OFF))
+
+
+def cmd_tidy_kept():
+    for repo, name, why in clutter()[1]:
+        print("%s %s: %s" % (os.path.basename(repo), name, why))
+
+
+def cmd_tidy_do():
+    """Looks again first: only what can still go, goes. A branch's last commit is noted, to bring it back."""
+    wanted = {tuple(json.loads(l.split("\t")[0])) for l in sys.stdin if l.strip()}
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    for kind, repo, name, sha, path in clutter()[0]:
+        if (kind, repo, name, sha, path) not in wanted:
+            continue
+        if kind == "scratchpad":
+            print("trash\t" + path)
+            continue
+        if kind == "worktree":
+            git(repo, "worktree", "unlock", path)   # by now only a lock nobody holds
+            if git(repo, "worktree", "remove", path) is None:
+                print("say\tgit would not remove the worktree %s" % short(path))
+                continue
+        with open(STATE + "/tidied.log", "a") as f:
+            f.write("%s  git -C %s branch %s %s\n" % (time.strftime("%F %H:%M"), shlex.quote(repo), shlex.quote(name), sha))
+        done = git(repo, "branch", "-D", "--", name) is not None
+        print("say\t%s %s %s" % ("removed" if done else "could not remove", os.path.basename(repo), name))
 
 
 # --- search -----------------------------------------------------------------
@@ -685,7 +967,7 @@ def cmd_badge():
                 new.append((r, what))
         week_ago = time.time() - 7 * 86400
         for f in glob.glob(STATE + "/*"):
-            if mtime(f) < week_ago and not f.endswith(".stopped"):
+            if mtime(f) < week_ago and not f.endswith((".stopped", ".put", ".log")):
                 os.unlink(f)
     if (ENV("HQ_NOTIFY") or "on") != "off":
         for r, what in new:
@@ -795,15 +1077,9 @@ def cmd_latest(acct, folder):
 
 
 def cmd_stale(days):
-    busy = {os.path.realpath(r.get("cwd") or "/") for _, r in open_sessions() if r.get("active")}
-    for acct in NAMES:
-        for p in sorted(glob.glob(glob.escape(SCRATCH[acct]) + "/*/")):
-            p = p.rstrip("/")
-            newest = touched(p)
-            for base, _, files in os.walk(p):
-                newest = max([newest] + [mtime(os.path.join(base, f)) for f in files])
-            if os.path.realpath(p) not in busy and time.time() - newest > days * 86400:
-                print("%-50s untouched for %s\t%s" % (short(p), age(newest), p))
+    busy = [os.path.realpath(r.get("cwd") or "/") for _, r in open_sessions() if r.get("active")]
+    for p, newest in stale(days, busy):
+        print("%-50s untouched for %s\t%s" % (short(p), age(newest), p))
 
 
 # --- list -------------------------------------------------------------------
@@ -847,62 +1123,113 @@ def shells_away():
     return {ident: "$ " + (" ".join(cmds) or "shell") for ident, cmds in out.items()}
 
 
+GROUPS = ("YOUR MOVE", "WORKING", "NOTHING LEFT")
+
+
 def cmd_list():
     notes = load_notes()
-    sessions = open_sessions()
+    with concurrent.futures.ThreadPoolExecutor() as pool:   # git and Claude take about as long
+        looking = pool.submit(lambda: look_all(every_repo()))
+        rows = agents()
+        sessions = open_sessions(rows)
+        found = looking.result()
+    more = {repo_of(os.path.realpath(r.get("cwd") or HOME)) for _, r in sessions} - set(found) - {""}
+    found.update(look_all(sorted(more)) if more else {})
     # A project with a session in it has that row instead, unless the session is over.
     busy = {os.path.realpath(r.get("cwd") or HOME) for _, r in sessions if r.get("active")}
     hidden = 0
     shells = shells_away()
-    rows_all, rows_short = [], []
-    counts = {"blocked": 0, "working": 0, "done": 0, "idle": 0}
-
-    def emit(row, keep=True):
-        rows_all.append(row)
-        if keep:
-            rows_short.append(row)
-
-    # Sessions. First line: account, state, + for a scratchpad, name, when last used, folder,
-    # branch, shells. Below it, what the session is about, and Claude's question if it waits on
-    # you. The name is the one bold thing in a row; it and the bracket that holds the lines below
-    # are coloured by state. Those lines sit further in, so the eye can go down the names.
+    rows_all, rows_full, rows_short = [], [], []
+    headed = {"full": "", "short": ""}
     edge = " " * ((WIDE + 2 if WIDE else 1) + 1)
+
+    def emit(row, keep=True, under=""):
+        """A heading is part of the first row under it: fzf has no rows you can't stop at."""
+        rows_all.append(row)
+        for name, out in (("full", rows_full), ("short", rows_short if keep else None)):
+            if out is None:
+                continue
+            f = row.split("\t")
+            if under and headed[name] != under:
+                f[3] = edge + DIM + under + OFF + BREAK + f[3]
+                headed[name] = under
+            out.append("\t".join(f))
+
+    # Sessions, by whose turn it is. First line: account, state, + for a scratchpad, name, when last
+    # used, and the one thing to know now: what it needs from you, or what it is working on. Below:
+    # the branch if it has work left, and what the session is about. The folder is there to be searched.
     rule = lambda n: fg("#504945") + "─" * n + OFF
     listed = []
     for acct, r in sessions:
         cwd = r.get("cwd") or HOME
+        repo = found.get(repo_of(os.path.realpath(cwd)))
+        r["on"] = branch(cwd)
+        move, put = your_move(r, repo), put_away(r)
+        group = 1 if r.get("state") == "working" else 0 if move and not put else 2
+        listed.append((group, r.get("state") != "blocked", -r["used"], acct, r, cwd, repo, move, put))
+    listed.sort(key=lambda t: t[:3])
+    counts, older = [0, 0, 0], []
+
+    def session_row(group, acct, r, cwd, repo, move, put):
         name = r.get("name") or r["id"]
-        st = r.get("state", "?")
-        keep = bool(r.get("active")) or time.time() - r["used"] < DONE_DAYS * 86400
-        hidden += not keep
-        counts[st] = counts.get(st, 0) + keep
-        nm = name[:32]
-        look = fg(NAME_COLOUR.get(st, "#fbf1c7"), "1;")
-        repo, _, tree = cwd.partition("/.claude/worktrees/")   # the branch says which worktree
-        on = branch(cwd) or tree
-        where = [DIM + short(repo) + OFF]
-        where += [fg("#7daea3") + on + OFF] if on not in ("", "main", "master") else []
-        where += [fg("#89b482") + shells[r["id"]] + OFF] if r["id"] in shells else []
-        where += [DIM + NOTHING + OFF] if r["line"] == NOTHING else []
+        glyph = ("blocked", "working", "idle" if r["line"] == NOTHING else "done")[group]
+        colour = (YELLOW, "#a9b665", "#fbf1c7")[group]
+        said = ("“%s”" if r["yours"] else "%s") % r["about"] if r["about"] else ""
+        b = (repo or {}).get("branches", {}).get(r["on"])
+        place = []
+        if b:
+            place += [fg(YELLOW) + "%s ↑%d not in %s" % (r["on"], b["ahead"], repo["base"]) + OFF] if not b["merged"] else \
+                [DIM + "%s, already in %s" % (r["on"], repo["base"]) + OFF] if b["ahead"] else [DIM + r["on"] + OFF]
+        elif repo and repo["push"]:
+            place += [fg(YELLOW) + "%d to push" % repo["push"] + OFF]
+        place += [DIM + shells[r["id"]] + OFF] if r["id"] in shells else []
+        if group == 0:
+            top, below = fg(YELLOW) + move + OFF, place + ([TEXT + said + OFF] if said else [])
+        else:
+            top = TEXT + said + OFF if said else DIM + (NOTHING if r["line"] == NOTHING else "") + OFF
+            below = ([DIM + "back tomorrow" + OFF] if put == "later" else []) + place
+        below.append(FAINT + short(cwd.partition("/.claude/worktrees/")[0]) + OFF)
         mark = fg(ORANGE, "1;") + "+" + OFF if in_scratch(cwd) else " "
+        nm = name[:26]
         disp = "%s %s %s %s%s%s %s %s%4s%s  %s" % (
-            tag(acct), GLYPH.get(st, "?"), mark, look, nm, OFF, rule(33 - len(nm)),
-            DIM, age(r["used"]), OFF, (FAINT + " · " + OFF).join(where))
-        below = [TEXT + ("“%s”" if r["yours"] else "%s") % r["about"]] if r["about"] else []
-        below += [fg(NAME_COLOUR[st]) + "? " + r["line"]] if st == "blocked" and r["line"] else []
-        for i, text in enumerate(below, 1):
-            disp += BREAK + edge + fg(NAME_COLOUR.get(st, "#7c6f64")) + "│└"[i == len(below)] + OFF + " " * 5 + text + OFF
-        listed.append((acct, r, disp, cwd, name, keep))
-    last = max([i for i, row in enumerate(listed) if row[-1]], default=-1)
-    for i, (acct, r, disp, cwd, name, keep) in enumerate(listed):
-        disp += BREAK + edge + rule(76) if i == last else ""
-        emit("attach\t%s\t%s\t%s\t%s\t%s\t%s" % (acct, r["id"], disp, cwd, name, r.get("sessionId", "")), keep)
+            tag(acct), GLYPH[glyph], mark, fg(colour, "1;"), nm, OFF, rule(27 - len(nm)), DIM, age(r["used"]), OFF, top)
+        if group < 2 or place or put == "later":
+            disp += BREAK + edge + fg(colour if group < 2 else "#7c6f64") + "└" + OFF + " " * 5 + (FAINT + " · " + OFF).join(below)
+        else:
+            disp += "  " + below[-1]
+        return "attach\t%s\t%s\t%s\t%s\t%s\t%s" % (acct, r["id"], disp, cwd, name, r.get("sessionId", ""))
+
+    def and_older():
+        if older:
+            rows_short.append("more\t-\t-\t%s%s… %d older with a next step: %s%s\t\t\t" % (
+                edge, DIM, len(older), ", ".join(older[:6]) + (", …" if len(older) > 6 else ""), OFF))
+            older.clear()
+
+    for group, _, _, acct, r, cwd, repo, move, put in listed:
+        if group:
+            and_older()
+        keep = (bool(r.get("active")) or time.time() - r["used"] < DONE_DAYS * 86400) and put != "later"
+        if not keep:
+            hidden += group != 0
+            older.extend([r.get("name") or r["id"]] if group == 0 else [])
+        counts[group] += keep
+        emit(session_row(group, acct, r, cwd, repo, move, put), keep, GROUPS[group])
+    and_older()
+
+    # What can be cleaned up, as one line. No line, nothing to clean.
+    go, _ = cluttered(found, rows)
+    if go:
+        kinds = [(n, "%d %s%s" % (n, what, "" if n == 1 else end)) for kind, what, end in (
+            ("worktree", "merged worktree", "s"), ("branch", "merged branch", "es"), ("scratchpad", "old scratchpad", "s"))
+            for n in [sum(1 for i in go if i[0] == kind)]]
+        emit("tidy\t-\t-\t%s%s%s%s   %senter shows them and clears them in one go%s\t\ttidy\t" % (
+            edge, TEXT, " · ".join(t for n, t in kinds if n), OFF, DIM, OFF), True, "TO TIDY")
 
     # A new scratchpad, then the scratchpads you have.
     first = NAMES[0]
     other = "   " + FAINT + "ctrl-t: on " + NAMES[1] + OFF if WIDE else ""
     emit("scratch\t%s\t%s\t%s %s+%s %snew scratchpad%s%s\t%s\tscratch\t" % (
-        first, SCRATCH[first], tag(first), fg(ORANGE, "1;"), OFF, fg(ORANGE), OFF, other, SCRATCH[first]))
+        first, SCRATCH[first], tag(first), fg(ORANGE, "1;"), OFF, fg(ORANGE), OFF, other, SCRATCH[first]), True, "PROJECTS")
 
     def project_row(path, dot, label_dirs, label_name, extra, when, acct, desc=""):
         vis = label_dirs + label_name
@@ -972,6 +1299,8 @@ def cmd_list():
         keep = pinned or (status not in QUIET and (status or days < LOOSE_DAYS)) or days < QUIET_DAYS
         hidden += not keep
         desc = re.split(r"(?<=[.;])\s", note.get("description", "").strip())[0].rstrip(".;")
+        here = found.get(os.path.realpath(path))
+        desc = (OFF + FAINT + " · " + OFF).join((standing(here) if here else []) + ([DIM + desc] if desc else []))
         emit(project_row(path, dot, dirs, name, extra, when, acct, desc), keep)
 
     if hidden:
@@ -979,14 +1308,12 @@ def cmd_list():
             FAINT, hidden, OFF))
 
     nproj = len(projects) + len(scratches)
-    bits = ["%d waiting" % counts["blocked"]] if counts["blocked"] else []
-    bits += ["%d working" % counts["working"]] if counts["working"] else []
-    bits += ["%d done" % counts["done"]] if counts["done"] else []
-    bits += ["%d not started" % counts["idle"]] if counts["idle"] else []
+    bits = ["%d %s" % (n, what.lower()) for n, what in zip(counts, GROUPS) if n]
     bits += ["%d projects" % nproj]
     label = " hq · INDEX · " + " · ".join(bits) + " "
 
     write(CACHE + "/all", "\n".join(rows_all) + "\n")
+    write(CACHE + "/full", "\n".join(rows_full) + "\n")
     write(CACHE + "/short", "\n".join(rows_short) + "\n")
     write(CACHE + "/label", label)
     sys.stdout.write("\n".join(rows_short) + "\n")
@@ -1143,6 +1470,16 @@ def preview(action, acct, target, cwd, sid):
         print(wrap("Left out of the short list: sessions finished more than %d days ago, and projects not touched in %d days, or in %d days if your notes "
                    "call them paused, reference, maintain or snapshot. Typing a search looks through everything; "
                    "ctrl-a (or enter here) shows them all." % (DONE_DAYS, LOOSE_DAYS, QUIET_DAYS), width - 4, 10))
+    elif action == "tidy":
+        print(TEXT + BOLD + "Can go, nothing lost" + OFF + "\n")
+        go, stay = clutter()
+        for kind, repo, name, _, _ in go[:20]:
+            print("  %s%-11s%s%s %s" % (DIM, kind, OFF, os.path.basename(repo), name))
+        print("" if len(go) <= 20 else DIM + "  and %d more" % (len(go) - 20) + OFF)
+        if stay:
+            print(TEXT + BOLD + "Merged, but staying" + OFF + "\n")
+            for repo, name, why in stay:
+                print(wrap("%s %s: %s" % (os.path.basename(repo), name, why), width - 4, 3))
     elif action == "scratch":
         print(fg(ORANGE, "1;") + "A new scratchpad" + OFF + "\n")
         print(wrap("Asks for a short name (enter skips it), then starts a session in a new folder of its own: "
@@ -1166,7 +1503,8 @@ def main():
         cmd_stale(float(args[0]))
     else:
         {"list": cmd_list, "ids": cmd_ids, "latest": cmd_latest, "index": cmd_index, "badge": cmd_badge,
-         "waiting": cmd_waiting, "seen": cmd_seen, "status": cmd_status, "hooks": cmd_hooks, "note": cmd_note}[cmd](*args)
+         "waiting": cmd_waiting, "seen": cmd_seen, "status": cmd_status, "put": cmd_put,
+         "tidy": cmd_tidy, "tidy-kept": cmd_tidy_kept, "tidy-do": cmd_tidy_do, "hooks": cmd_hooks, "note": cmd_note}[cmd](*args)
 
 
 if __name__ == "__main__":

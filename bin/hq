@@ -8,6 +8,7 @@
 #   hq scratch [NAME]    start a scratchpad: a session in a new folder of its own
 #   hq promote [DIR]     turn a scratchpad into a project: move it, git init,
 #                        and carry on with the same conversation there
+#   hq tidy              clear merged worktrees and branches, and old scratchpads
 #   hq scratch --clean   pick scratchpads untouched for 30+ days to trash
 #   hq search [WORDS]    search what was said in past conversations; reopen one
 #   hq next              open the session that has waited on you the longest
@@ -25,6 +26,8 @@
 #            what you typed                   ctrl-t  start on the next account
 #   alt-enter  open the session in a popup    ctrl-x  stop a session
 #   ctrl-a   show every project               ctrl-d  clear a finished one
+#   ctrl-y   handled: off your list          ctrl-l  not today: back tomorrow
+#            (either way it returns if something happens in it)
 #   ctrl-r   refresh
 # Type a folder path that isn't listed and press enter to start a session there.
 # Inside a session, ctrl-z leaves it running and brings the INDEX back.
@@ -509,6 +512,27 @@ scratch_clean() {  # scratchpads with nothing changed in 30+ days: pick which to
   done
 }
 
+# tidy: what can go without losing anything, all of it picked already. Branches
+# come back with the command noted in tidied.log; scratchpads go to the Trash.
+tidy() {
+  local rows kept picked what text
+  rows=$(lib tidy) kept=$(lib tidy-kept)
+  if [[ -z $rows ]]; then pause "Nothing to tidy.${kept:+ Merged, but staying:
+$kept
+}"; return 0; fi
+  picked=$(fzf --multi --ansi --delimiter=$'\t' --with-nth=2 --layout=reverse --no-sort --info inline-right --prompt 'tidy › ' \
+    --sync --bind 'load:select-all' --footer 'enter clears the marked ones · tab leaves one out · esc keeps everything' \
+    --header "${kept:+Merged, but staying:
+$kept}" --color "footer:$MUTED,header:$MUTED,pointer:$ACCENT,marker:$ACCENT" <<<"$rows") || return 0
+  echo
+  while IFS=$'\t' read -r what text; do
+    if [[ $what == trash ]]; then trash_it "$text" && echo "  to the Trash: $(tilde "$text")"
+    else echo "  $text"; fi
+  done < <(lib tidy-do <<<"$picked")
+  pause "
+Done. To bring a branch back, see $(tilde "$HQ_STATE/tidied.log")."
+}
+
 # --- popups -----------------------------------------------------------------
 
 popup_session() {  # popup_session TTY ACCOUNT ID NAME: over the current window
@@ -607,7 +631,7 @@ search() {  # search MODE [QUERY]: returns 130 when left with esc
 # shellcheck disable=SC2155  # these only hold text; nothing can fail
 choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
   local mode=$1 out query key sel action acct target cwd name sid d
-  local keys='enter open · ^p scratchpad · ^s search conversations · ^o promote · ^x stop · ^d clear · ^a all · ^r refresh'
+  local keys='enter open · ^y handled · ^l not today · ^p scratchpad · ^s search conversations · ^o promote · ^x stop · ^d clear · ^a all'
   local hint_t="change-footer:only one account is set up (see $(tilde "$HQ_CONFIG"))"
   if (( ${#ACCT_NAMES[@]} > 1 )); then
     keys="$keys · ^t other account"
@@ -620,7 +644,7 @@ choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
   local on_o="$me _is_scratch {5} && echo 'print(ctrl-o)+accept' || echo 'change-footer:ctrl-o promotes a scratchpad: move to one first'"
   # The short list hides quiet projects; any search looks through all of them.
   local by_query="[ -n {q} ] && echo 'reload-sync(fzf_rows < $qc/all)' || echo 'reload-sync(fzf_rows < $qc/short)'"
-  local on_enter="[ {1} = more ] && echo 'reload-sync(fzf_rows < $qc/all)' || echo accept"
+  local on_enter="[ {1} = more ] && echo 'reload-sync(fzf_rows < $qc/full)' || echo accept"
   # Full screen: the preview goes under the list, the counts in tmux's label.
   local frame=(--border top --border-label ' hq · INDEX ') where='right,45%,wrap,border-left'
   local on_load="transform-border-label(cat $qc/label)"
@@ -633,10 +657,12 @@ choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
         --ghost 'search sessions and projects, or ctrl-p for a scratchpad' \
         --bind "load:$on_load" --bind "focus:change-footer($keys)" \
         --bind "change:transform:$by_query" --bind "enter:transform:$on_enter" \
-        --bind "ctrl-a:reload-sync(fzf_rows < $qc/all)" \
+        --bind "ctrl-a:reload-sync(fzf_rows < $qc/full)" \
         --bind "ctrl-t:transform:$on_t" --bind "ctrl-o:transform:$on_o" \
         --bind "ctrl-x:execute-silent($me stop {2} {3})+reload($me _refresh {q} | fzf_rows)" \
         --bind "ctrl-d:execute-silent($me _rm {2} {3})+reload($me _refresh {q} | fzf_rows)" \
+        --bind "ctrl-y:execute-silent($me _put handled {3})+reload($me _refresh {q} | fzf_rows)" \
+        --bind "ctrl-l:execute-silent($me _put later {3})+reload($me _refresh {q} | fzf_rows)" \
         --bind "ctrl-r:reload($me _refresh {q} | fzf_rows)" --bind 'tab:down,btab:up' \
         --preview "$PYLIB preview {1} {2} {3} {5} {7}" --preview-window "$where")
   (( $? == 130 )) && return 130
@@ -671,6 +697,7 @@ choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
   fi
   case $action in
     attach)  open_session "$mode" "$acct" "$target" "$name" "$cwd" ;;
+    tidy)    tidy ;;
     scratch) printf '\n'; new_scratch "$mode" "$acct" --ask ;;
     new)     start_session "$mode" "$acct" "$target" ;;
   esac
@@ -738,6 +765,7 @@ case $cmd in
   build)    build ;;
   home)     home "$@" ;;
   pick)     need fzf; choose remote; exit 0 ;;
+  tidy)     need fzf; tidy ;;
   new)      new_session "${1:-$PWD}" ;;
   scratch)  case ${1:-} in
               --clean) scratch_clean ;;
@@ -758,6 +786,7 @@ case $cmd in
   seen)     lib seen "${1:?session id}" ;;
   version|--version) echo "hq $HQ_VERSION" ;;
   _refresh) lib list >/dev/null; if [[ -n ${1:-} ]]; then cat "$CACHE/all"; else cat "$CACHE/short"; fi ;;
+  _put)     lib put "${1:?}" "${2:?}" ;;
   _rm)      remove_session "${1:?}" "${2:?}" ;;
   _peek)    claude_as "${1:?}" attach "${2:?}" ;;
   _popup)   popup_session "$@" ;;
