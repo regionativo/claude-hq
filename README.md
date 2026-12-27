@@ -38,7 +38,7 @@ With [tpm](https://github.com/tmux-plugins/tpm), `set -g @plugin 'regionativo/cl
 
 The INDEX has your **pinned** projects first, then every session and project, each the last used first. `*` pins a project or unpins it. Pin as many as you like: the seven used last are shown, and `ctrl-a` or a search finds the rest. A pinned project with sessions shows the latest one, so enter takes you back to it.
 
-Every row is two lines. The first is the name, when it was last used, and its state:
+Every row is two lines. The first is the name and when it was last used, with an icon for its state:
 
 | | |
 |---|---|
@@ -48,7 +48,7 @@ Every row is two lines. The first is the name, when it was last used, and its st
 | `○` | open, nothing asked yet |
 | `·` | a project with no session |
 
-An orange `+` means it is a scratchpad. The second line is where it is: folder, branch (`↑` commits the main branch doesn't have, `↓` commits it is missing), uncommitted files, pull request, how much context is left before Claude compacts the conversation (Claude's default, or your `/autocompact` size), and any shells. The pane at the bottom has the last thing you said and Claude's answer.
+An orange `+` means it is a scratchpad. The second line is the folder, the branch, and how much context is left before Claude compacts the conversation (Claude's default, or your `/autocompact` size). After those comes only what there is to notice: commits the main branch doesn't have (`↑`) or that are missing from this one (`↓`), uncommitted files, a pull request, shells. The pane at the bottom has the last thing you said and Claude's answer.
 
 Pull requests need [`gh`](https://cli.github.com), logged in. hq asks GitHub for yours at most once a minute, when you look at the INDEX; `HQ_GH=off` in the config stops that. "To pull" is as fresh as your last `git fetch`.
 

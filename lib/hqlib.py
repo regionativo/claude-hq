@@ -1149,32 +1149,32 @@ def shells_away():
 
 PINS_SHOWN = 7
 BLUE, PINK, GREEN, GREY = "#7daea3", "#d3869b", "#a9b665", "#928374"
-LOOK = {   # state: glyph, colour of the name, what it says
-    "blocked": ("●", YELLOW, "needs you"), "working": ("◐", GREEN, "working"),
-    "done": ("✓", "#fbf1c7", ""), "idle": ("○", "#fbf1c7", NOTHING), "": ("·", "#d4be98", ""),
+LOOK = {   # state: glyph, colour of the name
+    "blocked": ("●", YELLOW), "working": ("◐", GREEN), "done": ("✓", "#fbf1c7"), "idle": ("○", "#fbf1c7"), "": ("·", "#d4be98"),
 }
 PR_COLOUR = {"open": GREEN, "draft": GREY, "merged": "#b48ead", "closed": "#ea6962"}
 
 
 def standing(cwd, root, repo, prs):
-    """Where a folder's branch is, a column each: branch, commits, files, pull request."""
+    """(a folder's branch, what there is to know about it: commits, files, pull request)."""
     on = branch(root if cwd == root else cwd) or (branch(root) if cwd.startswith(root + "/") and "/worktrees/" not in cwd else "")
     if not repo or not on:
-        return ["", "", "", ""]
-    b, base, commits, pr = repo["branches"].get(on), repo["base"], [], ""
+        return "", []
+    b, base, out = repo["branches"].get(on), repo["base"], []
     if b:
-        commits += [DIM + "in " + base] if b["merged"] and b["ahead"] else [fg(YELLOW) + "↑%d" % b["ahead"]] if b["ahead"] else []
+        commits = [DIM + "in " + base] if b["merged"] and b["ahead"] else [fg(YELLOW) + "↑%d" % b["ahead"]] if b["ahead"] else []
         commits += [fg(YELLOW) + "↓%d" % b["behind"]] if b["behind"] else []
+        out += [" ".join(commits)] if commits else []
     elif on == base:
-        commits += [fg(YELLOW) + "%d to push" % repo["push"]] if repo["push"] else []
-        commits += [fg(YELLOW) + "%d to pull" % repo["pull"]] if repo["pull"] else []
+        out += [fg(YELLOW) + "%d to push" % repo["push"]] if repo["push"] else []
+        out += [fg(YELLOW) + "%d to pull" % repo["pull"]] if repo["pull"] else []
     n, clash = (repo["changes"], repo["conflicts"]) if not b or not b["tree"] or os.path.realpath(b["tree"]) == root else changes(b["tree"])
-    files = fg("#ea6962") + "%d in conflict" % clash if clash else DIM + "%d uncommitted" % n if n else ""
+    out += [fg("#ea6962") + "%d in conflict" % clash] if clash else [DIM + "%d uncommitted" % n] if n else []
     home = on_github(root)
     if home and prs is not None and on != base:
         number, state = prs.get(home, {}).get(on, (0, ""))
-        pr = fg(PR_COLOUR.get(state, GREY)) + "PR #%d %s" % (number, state) if number else FAINT + "no PR"
-    return [fg(PINK) + on, " ".join(commits), files, pr]
+        out += [fg(PR_COLOUR.get(state, GREY)) + "PR #%d %s" % (number, state)] if number else []
+    return fg(PINK) + on, out
 
 
 CELL = "\036"   # between the columns of a row that is not laid out yet
@@ -1190,18 +1190,16 @@ def fit(text, width, tail=False):
 
 
 def columns(lists, room):
-    """Lay out rows whose cells are: before the name, name, age, state, a line break, then folder,
-    branch, commits, files, pull request, context, shell. Both lines share the first two columns."""
+    """Lay out rows whose cells are: before the name, name, last used, a line break, folder, branch,
+    context left, the rest. Branch and context have columns, past "last used"; the rest is only listed,
+    as most rows have none of it."""
     split = [[r.split(CELL) for r in rows] for rows in lists]
     rows = [r for rs in split for r in rs if len(r) > 1]
     size = lambda i, most: min(most, max([len(strip_ansi(r[i])) for r in rows] or [0]))
-    wide = [size(5, 46), size(6, 28)] + [size(i, 24) for i in (7, 8, 9, 10)]
-    over = sum(w + 2 for w in wide) - room   # a narrow popup: the folder gives way first, then the branch
-    for i, least in ((0, 24), (1, 12)):
-        less = max(0, min(over, wide[i] - least))
-        wide[i] -= less
-        over -= less
-    first = max(wide[0], 24)
+    first, second, third = max(24, size(4, 46)), size(5, 28), size(6, 9)
+    over = first + second + third + 34 - room   # a narrow popup: the folder gives way first, then the branch
+    less = max(0, min(over, first - 24))
+    first, second = first - less, max(min(second, 12), second - max(0, over - less))
     out = []
     for rs in split:
         done = []
@@ -1209,9 +1207,8 @@ def columns(lists, room):
             if len(r) > 1:
                 name = fit(r[1], min(first, len(strip_ansi(r[1]))))
                 rule = first - len(strip_ansi(name)) - 1
-                line = "  ".join([fit(r[5], first, True)] + [fit(c, w) for c, w in zip(r[6:11], wide[1:]) if w])
-                r = [r[0], name, (" " + fg("#504945") + "─" * rule + OFF) if rule > 0 else " " * (rule + 1),
-                     "  ", r[2], "  ", r[3], r[4], line, "  ", r[11]]
+                r = [r[0], name, (" " + fg("#504945") + "─" * rule + OFF) if rule > 0 else " " * (rule + 1), "  ", r[2], r[3],
+                     fit(r[4], first, True), " " * 8, fit(r[5], second), "  ", fit(r[6], third), "  ", r[7]]
             done.append("".join(r))
         out.append(done)
     return out
@@ -1245,29 +1242,30 @@ def cmd_list():
                 headed[id(out)] = under
             out.append("\t".join(f))
 
-    def two_lines(acct, state, name, when, cwd, root, extra=(), word=""):
-        glyph, colour, says = LOOK[state]
+    def two_lines(acct, state, name, when, cwd, root, left="", more=()):
+        glyph, colour = LOOK[state]
+        on, notes = standing(cwd, root, found.get(root), prs)
         return CELL.join([
             "%s %s%s%s %s " % (tag(acct), fg(colour, "1;"), glyph, OFF, fg(ORANGE, "1;") + "+" + OFF if in_scratch(cwd) else " "),
-            fg(colour, "1;") + name, DIM + (age(when) if when else "").ljust(4) + OFF,
-            (fg(colour) if state in ("blocked", "working") else DIM) + (word or says) + OFF, BREAK + edge + "    ",
-            fg(BLUE) + short(root)] + standing(cwd, root, found.get(root), prs) + (list(extra) or ["", ""])) + OFF
+            fg(colour, "1;") + name, DIM + (age(when) if when else "").ljust(4) + OFF, BREAK + edge + "    ",
+            fg(BLUE) + short(root), on, left, (OFF + FAINT + " · " + OFF).join(notes + list(more)) + OFF])
 
     def session(acct, r, name=""):
         cwd = os.path.realpath(r.get("cwd") or HOME)
         state = "idle" if r["line"] == NOTHING else r.get("state") if r.get("state") in LOOK else "done"
-        left = context_left(acct, r.get("sessionId", ""))
-        extra = ["" if left is None else (fg("#ea6962") if left < 10 else fg(YELLOW) if left < 25 else DIM) + "%3d%% left" % left, DIM + shells[r["id"]] if r["id"] in shells else ""]
+        n = context_left(acct, r.get("sessionId", ""))
+        left = "" if n is None else (fg("#ea6962") if n < 10 else fg(YELLOW) if n < 25 else DIM) + "%3d%% left" % n
         own = r.get("name") or r["id"]
         return "attach\t%s\t%s\t%s\t%s\t%s\t%s" % (
-            acct, r["id"], two_lines(acct, state, own if name in ("", own) else "%s (%s)" % (name, own), r["used"], cwd, root_of(cwd), extra),
+            acct, r["id"], two_lines(acct, state, own if name in ("", own) else "%s (%s)" % (name, own), r["used"], cwd, root_of(cwd), left,
+                                         [DIM + shells[r["id"]]] if r["id"] in shells else []),
             r.get("cwd") or HOME, own, r.get("sessionId", ""))
 
     def project(path, when, word=""):
         name = BASE_NAME if path == BASE else os.path.basename(path)
         real = os.path.realpath(path)
         return "new\t%s\t%s\t%s\t%s\t%s\t" % (
-            account(path), path, two_lines(account(path), "", name, when, real, real, word=word), path, name)
+            account(path), path, two_lines(account(path), "", name, when, real, real, more=[DIM + word] if word else []), path, name)
 
     in_view = lambda r: bool(r.get("active")) or time.time() - r["used"] < DONE_DAYS * 86400
     counts, by_root = {}, {}
