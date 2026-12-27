@@ -20,7 +20,7 @@ It is a bash script and a Python file with no packages to install. Sessions are 
 
 ## Install
 
-You need macOS, tmux 3.4+, fzf 0.66+, Python 3.9+, git and a recent Claude Code (built and tested with 2.1.347).
+You need macOS, tmux 3.4+, fzf 0.66+, Python 3.9+, git 2.38+ and a recent Claude Code (built and tested with 2.1.347).
 
 ```sh
 brew install tmux fzf
@@ -36,7 +36,15 @@ With [tpm](https://github.com/tmux-plugins/tpm), `set -g @plugin 'regionativo/cl
 
 ## Keys
 
-In the INDEX, each session shows its folder and git branch and, below, what it is about: the recap Claude Code writes when you've been away, or what you asked since, in quotes. One that waits on you adds Claude's question. The name is yellow while it waits, green while it works. An orange `+` before its name means it runs in a scratchpad.
+The INDEX sorts sessions by whose turn it is:
+
+- **Your move** (yellow): Claude asked something, or left you a next step. The step comes from the recap Claude Code writes when you've been away, and goes once you write in that session, or once git says the branch it wanted merged is merged. `ctrl-y` marks one as handled and `ctrl-l` hides it until tomorrow; both come back early if something happens in them.
+- **Working** (green), with what you asked, in quotes.
+- **Nothing left.**
+
+Each takes as many lines as it needs, so you know the whole story without opening it: what the session is about, what led up to the question, the question or next step, and its branch if that isn't merged yet. An orange `+` means it runs in a scratchpad. Projects say what they are (from your notes or their README), what is left in them (commits to push, branches not merged, uncommitted files, to-dos) and what your last conversation there was about. "To pull" is as fresh as your last `git fetch`.
+
+**To tidy** is one line, there only when something can go without losing anything: branches whose work is in the main branch (squash merges too), their worktrees, and scratchpads untouched for a month. Enter lists them, all marked; enter again clears them. It leaves alone any worktree with uncommitted files, files only git ignores (such as `.env`), or a session in it, and says why. Branches can be brought back with the commands in `~/.local/state/hq/tidied.log`, and scratchpads go to the Trash. `hq tidy` does the same from a shell. Branches on GitHub are never touched.
 
 ![The INDEX: running sessions first, then scratchpads and projects, with a preview below](docs/index.svg)
 
@@ -45,6 +53,7 @@ In the INDEX, each session shows its folder and git branch and, below, what it i
 | `enter` | open the session, or start one in the project |
 | `ctrl-p` | new scratchpad, named after what you typed |
 | `ctrl-o` | promote a scratchpad to a project |
+| `ctrl-y` / `ctrl-l` | handled / not today |
 | `ctrl-s` | search past conversations |
 | `alt-enter` | open the session in a popup |
 | `ctrl-x` / `ctrl-d` | stop a session / clear a finished one |

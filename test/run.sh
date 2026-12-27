@@ -58,11 +58,11 @@ talk=$(ls "$HOME"/.claude/projects/*/"$sid.jsonl")
 row() { "$hq" _refresh x | plain | grep "^attach	me	$id	"; }
 ok "every row names its account"         '[[ $(row) == *"	 me   "* ]] && grep -q "	 work  ◦ " "$HOME/list"'
 ok "a scratchpad's session is marked"    '[[ $(row) == *"○ + my-idea "* ]] && "$hq" _refresh x | plain | grep -q "○   lobby "'
-ok "an unused session is not waiting"    '[[ $(row) == *"○ "*"nothing asked yet"* ]] && grep -q "2 not started" ~/.cache/hq/label && ! grep -q waiting ~/.cache/hq/label'
+ok "an unused session is not waiting"    '[[ $(row) == *"○ "*"nothing asked yet"* ]] && grep -q "2 nothing left" ~/.cache/hq/label && ! grep -q "your move" ~/.cache/hq/label'
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}' > "$talk"
-ok "one stopped at its first tool call is" '[[ $(row) == *"● "* ]]'
+ok "one stopped at its first tool call is" '[[ $(row) == *"● "*"! needs your permission"* ]]'
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Which one?\n```\nls\n```"}]}}' > "$talk"
-ok "and so is one that asked something"  '[[ $(row) == *"● "*"Which one?"* ]] && grep -q "1 waiting" ~/.cache/hq/label'
+ok "and so is one that asked something"  '[[ $(row) == *"● "*"Which one?"* ]] && grep -q "1 your move" ~/.cache/hq/label'
 : > "$talk"
 
 # hooks
@@ -179,20 +179,46 @@ json.dump(rows, open(db, "w"))
 P
 }
 row() { "$hq" _refresh x | plain | grep "^attach	me	$many	" | tr "\037" "@"; }
-state "done"
-ok "it says what you asked"              'row | grep -q "@ *└ *“paint the walrus”" && ! row | grep -q Which'
+state working
+ok "it says what you asked"              'row | grep -q "“paint the walrus”" && row | grep -q "now: Which" && ! row | grep -q "? Which"'
 state blocked
-ok "and what Claude asks, when it waits" 'row | grep -q "@ *│ *“paint the walrus”@ *└ *? Which colour?"'
+ok "and what Claude asks, when it waits" 'row | grep -q "│ *“paint the walrus”@ *└ *? Which colour?"'
 log=$(ls "$proj"/*/"$msid.jsonl"); cp "$log" "$HOME/walrus.jsonl"
-printf '%s\n' '{"type":"system","subtype":"away_summary","content":"You are painting a walrus. Next, pick a colour. (turn off recaps in /config)"}' '{"type":"user","message":{"content":"yes please"}}' >> "$log"
-ok "Claude's recap says it better"       'row | grep -q "└ *You are painting a walrus\.	"'
+state "done"
+short() { "$hq" _refresh | plain | tr "\037" "@"; }
+under() { short | awk -F'\t' -v id="$many" 'match($4, /(YOUR MOVE|WORKING|NOTHING LEFT|TO TIDY|PROJECTS)@/) {h = substr($4, RSTART, RLENGTH - 1)} $3 == id {print h}'; }
+echo '{"type":"system","subtype":"away_summary","content":"You are painting a walrus. Next, pick a colour. (turn off recaps in /config)"}' >> "$log"
+ok "Claude's recap says what comes next" 'row | grep -q "│ *You are painting a walrus\.@ *└ *→ pick a colour\." && [[ $(under) == "YOUR MOVE" ]]'
+"$hq" _put handled "$many"
+ok "handled, it is off your list"        '[[ $(under) == "NOTHING LEFT" ]]'
+"$hq" _put handled "$many"
+ok "the same key takes that back"        '[[ $(under) == "YOUR MOVE" ]]'
+"$hq" _put later "$many"
+ok "not today hides it, search finds it" '[[ -z $(under) ]] && row | grep -q "back tomorrow"'
+python3 - "$HQ_STATE/$msid.put" <<'P'
+import json, sys
+d = json.load(open(sys.argv[1])); d["until"] = 1; json.dump(d, open(sys.argv[1], "w"))
+P
+ok "tomorrow it is back"                 '[[ $(under) == "YOUR MOVE" ]]'
+"$hq" _put later "$many"
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"The brush broke."}]}}' >> "$log"
+ok "and at once if something happens"    '[[ $(under) == "YOUR MOVE" ]]'
+echo '{"type":"user","message":{"content":"yes please"}}' >> "$log"
+ok "once you write, the step is gone"    '! row | grep -q "pick a colour" && row | grep -q "You are painting a walrus"'
+echo '{"type":"system","subtype":"away_summary","content":"The walrus is painted, and nothing is waiting on you. Next, frame it."}' >> "$log"
+ok "nothing left is not a move"          '[[ $(under) == "NOTHING LEFT" ]]'
 echo '{"type":"user","message":{"content":"now forget the walrus and paint a very small teapot"}}' >> "$log"
-ok "until you ask for something else"    'row | grep -q "“now forget the walrus and paint a very small teapot”"'
-cp "$HOME/walrus.jsonl" "$log"
+ok "a new request says it better"        'row | grep -q "“now forget the walrus and paint a very small teapot”"'
+state blocked
+cp "$HOME/walrus.jsonl" "$log"; rm "$HQ_STATE/$msid.put"
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 t set-environment -g FAKE_ATTACH 100; t respawn-pane -k -t "$main" "$hq" home
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1; t send-keys -t "$main" -l walrus; sleep 1
 ok "each on a line of its own"           'until_ok "t capture-pane -p -t $main | grep -A1 \"“paint the walrus”\" | grep -q \"? Which colour?\""'
+put() { [[ -e $HQ_STATE/$msid.put ]] && grep -q "$1" "$HQ_STATE/$msid.put"; }
+t send-keys -t "$main" C-y; ok "ctrl-y marks it handled" 'until_ok "put handled"'; sleep 1
+t send-keys -t "$main" C-l; ok "ctrl-l puts it off"      'until_ok "put later"'; sleep 1
+t send-keys -t "$main" C-l; ok "and takes that back"     'until_ok "! put later"'; sleep 1
 t send-keys -t "$main" Enter
 ok "enter opens that session"            'until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $many ]]"'
 t set-environment -gu FAKE_ATTACH
@@ -207,8 +233,54 @@ ok "promote moves it and makes a repo"   '[[ -d $new/.git && ! -e $dir ]]'
 ok "with its conversation, not a copy"   '[[ $(ls "$proj/$(printf %s "$new" | sed "s/[^A-Za-z0-9]/-/g")") == "$sid.jsonl" && ! -e $old ]]'
 ok "and adds a note"                     'grep -q "~/code/apps/idea" ~/notes.json && python3 -m json.tool ~/notes.json >/dev/null'
 
-# search
+# tidying up, in a repo with one branch of every kind
 lib() { HQ_ACCOUNTS=$'me\t'"$HOME/.claude"$'\t#7daea3\t'"$HOME/code/scratch"$'\t'"$HOME/code" python3 -I "$root/lib/hqlib.py" "$@"; }
+z="$HOME/code/apps/zebra"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+g() { git -C "$z" "$@" >/dev/null 2>&1; }
+g symbolic-ref HEAD refs/heads/main; printf '.env\nnode_modules\n' > "$z/.gitignore"; g add -A; g commit -m one
+for b in squashed dirty secret held in-use old-lock open; do
+  g worktree add -b "$b" "$z/.claude/worktrees/$b"
+  echo "$b" > "$z/.claude/worktrees/$b/$b.txt"; git -C "$z/.claude/worktrees/$b" add -A; git -C "$z/.claude/worktrees/$b" commit -qm "$b"
+  [[ $b == open ]] || { g merge --squash "$b"; g commit -m "$b (#1)"; }
+done
+tree="$z/.claude/worktrees"
+mkdir "$tree/squashed/node_modules"; echo x > "$tree/squashed/node_modules/x"
+echo more > "$tree/dirty/new.txt"; echo key > "$tree/secret/.env"
+g worktree lock --reason "claude session held (pid $$ start now)" "$tree/held"
+g worktree lock --reason "claude session old (pid 999999 start then)" "$tree/old-lock"
+g branch fresh; g branch develop
+"$hq" new "$tree/in-use" >/dev/null 2>&1
+# a new session in a repo of its own can't start until trusted, so give it to one that runs
+python3 - "$HOME/.claude/fake-agents.json" "$many" "$tree/in-use" <<'P'
+import json, sys
+rows = json.load(open(sys.argv[1]))
+for r in rows:
+    if r["id"] == sys.argv[2]: r["cwd"] = sys.argv[3]
+json.dump(rows, open(sys.argv[1], "w"))
+P
+can() { lib tidy | plain | awk '$0 ~ "\"" b "\"" {f = 1} END {exit !f}' b="$1"; }
+ok "a squash-merged worktree can go"     'can squashed'
+ok "also with a lock nobody holds"       'can old-lock'
+ok "not one with uncommitted files"      '! can dirty && lib tidy-kept | grep -q "dirty: it has uncommitted"'
+ok "or a file only git ignores"          '! can secret && lib tidy-kept | grep -q "secret: git ignores .env"'
+ok "or that Claude is using"             '! can held && lib tidy-kept | grep -q "held: Claude is using it"'
+ok "or that a session works in"          '! can in-use && lib tidy-kept | grep -q "in-use: the session"'
+ok "or with work of its own"             '! can open'
+ok "nor a branch made today, or develop" '! can fresh && ! can develop'
+ok "the INDEX says so in one line"       'short | grep -q "TO TIDY@.*2 merged worktrees"'
+ok "and what is not merged"              'short | grep "	$z	" | grep -q "not merged: .*open ↑1"'
+sha=$(git -C "$z" rev-parse squashed)
+t new-window -t hq: -n tidy "$hq tidy"
+ok "tidy has them all marked"            'until_ok "t capture-pane -p -t hq:tidy | grep -q \"(2)\""'
+t send-keys -t hq:tidy Enter; until_ok "t capture-pane -p -t hq:tidy | grep -q Done"
+left() { git -C "$z" for-each-ref --format='%(refname:short)' refs/heads | sort | tr '\n' ' '; }
+ok "enter clears those and no others"    '[[ $(left) == "develop dirty fresh held in-use main open secret " && ! -e $tree/squashed && ! -e $tree/old-lock && -e $tree/secret/.env && -e $tree/dirty/new.txt ]]'
+t send-keys -t hq:tidy Enter
+eval "$(grep " squashed " "$HQ_STATE/tidied.log" | cut -d' ' -f4-)"
+ok "and the log brings a branch back"    '[[ $(git -C "$z" rev-parse squashed) == "$sha" ]]'
+
+# search
 lib index
 ok "search finds what was said, in the moved folder" 'lib search "FLIBBERTIGIBBET codeword" | grep -q "^attach	me	$sid	.*	$new	"'
 ok "every word has to match"             '[[ -z $(lib search "codeword zebra") ]]'
