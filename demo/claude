@@ -54,7 +54,7 @@ def attach(ident):
     items, typed, busy, drawn = [], "", None, None
     for l in open(log):
         e = json.loads(l)
-        if e["type"] in ("user", "assistant", "demo-step"):
+        if e["type"] in ("user", "assistant", "demo-step") and e["message"]["content"]:
             c = e["message"]["content"]
             items.append((e["type"], c if isinstance(c, str) else c[0]["text"]))
     if row["state"] == "working":

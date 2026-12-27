@@ -4,7 +4,7 @@ A project-first control center for [Claude Code](https://code.claude.com), built
 
 One screen lists every Claude session you have running and every project you could start one in. Pick one and it opens right there; leave it and the list comes back, while Claude keeps working in the background.
 
-![Answering a session, starting a scratchpad and promoting it to a project, opening a shell, answering in a popup, and searching old conversations](docs/demo.gif)
+![Pinning projects, answering a session, starting a scratchpad and promoting it to a project, opening a shell, answering in a popup, searching old conversations, and clearing merged branches](docs/demo.gif)
 
 <sub>The projects and replies are made up; hq is real. [`demo/record.py`](demo/record.py) records it.</sub>
 
@@ -54,7 +54,7 @@ Pull requests need [`gh`](https://cli.github.com), logged in. hq asks GitHub for
 
 **Tidy up**, at the end of the list, is there only when something can go without losing anything: branches whose work is in the main branch (squash merges too), their worktrees, and scratchpads untouched for a month. Enter lists them, all marked; enter again clears them. It leaves alone any worktree with uncommitted files, files only git ignores (such as `.env`), or a session in it, and says why. Branches can be brought back with the commands in `~/.local/state/hq/tidied.log`, and scratchpads go to the Trash. `hq tidy` does the same from a shell. Branches on GitHub are never touched.
 
-![The INDEX: running sessions first, then scratchpads and projects, with a preview below](docs/index.svg)
+![The INDEX: pinned projects first, then the rest by last used, with the last exchange below](docs/index.svg)
 
 | Key | |
 |---|---|
@@ -65,7 +65,7 @@ Pull requests need [`gh`](https://cli.github.com), logged in. hq asks GitHub for
 | `ctrl-s` | search past conversations |
 | `alt-enter` | open the session in a popup |
 | `ctrl-x` / `ctrl-d` | stop a session / clear a finished one |
-| `ctrl-t` | start on the next account |
+| `@` | start on the next account |
 | `ctrl-a` / `ctrl-r` | show every project / refresh |
 
 Type a folder path that isn't listed and press enter to start there. **Inside a session, `ctrl-z` leaves it running and brings the INDEX back.**

@@ -24,7 +24,7 @@
 # In the INDEX:
 #   enter    open the session / start one     ctrl-s  search past conversations
 #   ctrl-p   new scratchpad, named after      ctrl-o  promote a scratchpad
-#            what you typed                   ctrl-t  start on the next account
+#            what you typed                   @       start on the next account
 #   alt-enter  open the session in a popup    ctrl-x  stop a session
 #   ctrl-a   show every project               ctrl-d  clear a finished one
 #   *        pin the project, or unpin it
@@ -637,14 +637,14 @@ search() {  # search MODE [QUERY]: returns 130 when left with esc
 # shellcheck disable=SC2155  # these only hold text; nothing can fail
 choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
   local mode=$1 out query key sel action acct target cwd name sid d
-  local keys='enter open · * pin · ^p scratchpad · ^s search conversations · ^o promote · ^x stop · ^d clear · ^a all'
+  local keys='enter open · * pin · ^p scratchpad · ^s conversations · ^o promote · ^x stop · ^d clear · ^a all'
   local hint_t="change-footer:only one account is set up (see $(tilde "$HQ_CONFIG"))"
   if (( ${#ACCT_NAMES[@]} > 1 )); then
-    keys="$keys · ^t other account"
-    hint_t='change-footer:ctrl-t starts a session on the other account: move to a project first'
+    keys="$keys · @ other account"
+    hint_t='change-footer:@ starts a session on the other account: move to a project first'
   fi
   local qc; qc=$(printf %q "$CACHE")
-  local on_t="case {1} in new|scratch) echo 'print(ctrl-t)+accept' ;; *) echo $(printf %q "$hint_t") ;; esac"
+  local on_t="case {1} in new|scratch) echo 'print(@)+accept' ;; *) echo $(printf %q "$hint_t") ;; esac"
   (( ${#ACCT_NAMES[@]} > 1 )) || on_t="echo $(printf %q "$hint_t")"
   local me; me=$(printf %q "$SELF")
   local on_o="$me _is_scratch {5} && echo 'print(ctrl-o)+accept' || echo 'change-footer:ctrl-o promotes a scratchpad: move to one first'"
@@ -656,10 +656,10 @@ choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
   # Not `tput cols`: with its output captured it can answer 80 whatever the size.
   read -r _ cols < <(stty size </dev/tty 2>/dev/null)
   [[ ${cols:-0} -gt 0 ]] || cols=120
-  export HQ_COLS=$(( cols * 60 / 100 ))
+  export HQ_COLS=$(( cols * 60 / 100 )) HQ_SHARE=60
   local on_load="transform-border-label(cat $qc/label)"
   if [[ $mode == here && -n ${TMUX_PANE:-} ]]; then
-    frame=(--border none) where='down,50%,wrap,border-top'; HQ_COLS=$cols
+    frame=(--border none) where='down,50%,wrap,border-top'; HQ_COLS=$cols HQ_SHARE=100
     on_load="execute-silent(tmux set-option -p -t $TMUX_PANE @hq_label \"#[fg=$MUTED]\$(cat $qc/label)#[default]\")"
   fi
   out=$(lib list | fzf_rows | fzf "${FZF_LOOK[@]}" "${FZF_ROWS[@]}" --no-sort --exact --print-query --expect=ctrl-p,ctrl-s,alt-enter \
@@ -668,17 +668,18 @@ choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
         --bind "load:$on_load" --bind "focus:change-footer($keys)" \
         --bind "change:transform:$by_query" --bind "enter:transform:$on_enter" \
         --bind "ctrl-a:reload-sync(fzf_rows < $qc/full)" \
-        --bind "ctrl-t:transform:$on_t" --bind "ctrl-o:transform:$on_o" \
+        --bind "@:transform:$on_t" --bind "ctrl-o:transform:$on_o" \
         --bind "ctrl-x:execute-silent($me stop {2} {3})+reload($me _refresh {q} | fzf_rows)" \
         --bind "ctrl-d:execute-silent($me _rm {2} {3})+reload($me _refresh {q} | fzf_rows)" \
         --bind "*:execute-silent([ -n {5} ] && $me pin {5})+reload($me _refresh {q} | fzf_rows)" \
+        --bind "resize:reload($me _refresh {q} | fzf_rows)" \
         --bind "ctrl-r:reload($me _refresh {q} | fzf_rows)" --bind 'tab:down,btab:up' \
         --preview "$PYLIB preview {1} {2} {3} {5} {7}" --preview-window "$where")
   (( $? == 130 )) && return 130
-  # The query; the --expect key, or empty; "ctrl-t"/"ctrl-o" if its binding
+  # The query; the --expect key, or empty; "@"/"ctrl-o" if its binding
   # printed it; then the row, if any matched.
   query=$(sed -n 1p <<<"$out"); key=$(sed -n 2p <<<"$out"); sel=$(sed -n 3p <<<"$out")
-  if [[ $sel == ctrl-[to] ]]; then key=$sel sel=$(sed -n 4p <<<"$out"); fi
+  if [[ $sel == @ || $sel == ctrl-o ]]; then key=$sel sel=$(sed -n 4p <<<"$out"); fi
 
   case $key in
     ctrl-p) new_scratch "$mode" "${ACCT_NAMES[0]}" "$query"; return 0 ;;
@@ -697,7 +698,7 @@ choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
   else
     IFS=$'\t' read -r action acct target cwd name sid <<<"$sel"
   fi
-  [[ $key == ctrl-t ]] && acct=$(next_acct "$acct")
+  [[ $key == @ ]] && acct=$(next_acct "$acct")
   if [[ $key == ctrl-o ]]; then promote "$mode" "$cwd"; return 0; fi
   if [[ $key == alt-enter && $action == attach && -n ${TMUX:-} ]]; then
     # tmux shows one popup at a time, so this opens once the INDEX has closed.

@@ -3,7 +3,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["pillow>=11", "fonttools"]
 # ///
-"""Record docs/demo.gif: the real hq, in a throwaway home full of made-up projects, with
+"""Record docs/demo.gif, and docs/index.svg next to it: the real hq, in a throwaway home full of made-up projects, with
 demo/claude standing in for Claude. Takes about two minutes.
 
     demo/record.py [OUT.gif]      FONT=/path/to/a-mono-Regular.ttf picks the font (and its -Bold)
@@ -53,7 +53,11 @@ HQ_PROMOTE=(apps tools)
 HQ_HOME_NAME=home
 HQ_NOTIFY=off
 HQ_NOTES=~/notes.json
+HQ_GH=~/.demo/gh
 ''')
+    pr = lambda n, state, on, repo: {"number": n, "state": state, "isDraft": False, "headRefName": on, "repository": {"nameWithOwner": repo}}
+    os.chmod(put(".demo/gh", "#!/bin/sh\ncat <<'J'\n%s\nJ\n" % json.dumps({"data": {"viewer": {"pullRequests": {"nodes": [
+        pr(214, "OPEN", "webhook-retries", "acme/billing-api")]}}}})), 0o755)
     put(".tmux.conf", '''set -g mouse on
 set -g default-shell /bin/bash
 set -g default-terminal tmux-256color
@@ -85,18 +89,33 @@ run-shell %s
             git("add", "-A")
             git("commit", "-q", "--allow-empty", "-m", c)
         if path == "work/billing-api":
+            git("remote", "add", "origin", "git@github.com:acme/billing-api.git")
             git("switch", "-q", "-c", "webhook-retries")
+            for c in ("Time out slow receivers", "Test a slow receiver"):
+                put("code/%s/src/%s.ts" % (path, c.split()[0].lower()), "")
+                git("add", "-A")
+                git("commit", "-q", "-m", c)
+        if path == "tools/pdf-tidy":   # merged, and still lying around
+            for b in ("ocr-dates", "keep-originals"):
+                git("switch", "-q", "-c", b)
+                put("code/%s/%s.py" % (path, b), "")
+                git("add", "-A")
+                git("commit", "-q", "-m", b)
+                git("switch", "-q", "main")
+                git("merge", "-q", "--squash", b)
+                git("commit", "-q", "-m", "%s (#3)" % b)
         os.utime(d + "/.git/logs/HEAD", (NOW - ago * DAY,) * 2)
     put("notes.json", json.dumps({"~/code/" + p: {"status": "active", "description": about} for p, _, about, _ in projects}))
     old = "%s/scratch/%s-css-grid-test" % (code, time.strftime("%Y-%m-%d", time.localtime(NOW - 4 * DAY)))
     os.makedirs(old)
     os.utime(old, (NOW - 4 * DAY,) * 2)
+    os.utime(code, (NOW - 5 * DAY,) * 2)
 
-    def session(acct, path, name, state, minutes, talk, recap="", live=True):
+    def session(acct, path, name, state, minutes, talk, used, live=True):
         cfg = home + ("/.claude-work" if acct == "work" else "/.claude")
         sid, cwd = str(uuid.uuid4()), code + "/" + path
         rows = [{"type": k, "cwd": cwd, "message": {"content": t if k == "user" else [{"type": "text", "text": t}]}} for k, t in talk]
-        rows += [{"type": "system", "subtype": "away_summary", "content": recap}] if recap else []
+        rows += [{"type": "assistant", "message": {"model": "claude-opus-5-6", "usage": {"input_tokens": used}, "content": []}}]
         log = put("%s/projects/%s/%s.jsonl" % (cfg, re.sub("[^A-Za-z0-9]", "-", cwd), sid), "".join(json.dumps(r) + "\n" for r in rows))
         os.utime(log, (NOW - minutes * 60,) * 2)
         db = cfg + "/fake-agents.json"
@@ -112,16 +131,16 @@ run-shell %s
     session("work", "work/billing-api", "billing-api", "blocked", 12, [
         ("user", "Customers get some webhooks twice. Find out why"),
         ("assistant", "Found it. When a receiver takes over 5 seconds, the retry job sends the same event again, though the first one did arrive.\n\nShould I add an idempotency key, so a repeat is ignored?")],
-        "You want customers to stop getting webhooks twice; the cause is a retry after 5 seconds. Next, choose the fix.")
+        118000)
     recipe = session("me", "apps/recipe-box", "recipe-box", "working", 1, [
-        ("user", "Make the recipes searchable by ingredient, then add a search box")])
+        ("user", "Make the recipes searchable by ingredient, then add a search box")], 64000)
     session("me", "apps/tide-clock", "tide-clock", "done", 41, [
         ("user", "The dial is unreadable in the dark"),
         ("assistant", "The dial now switches to white on black after sunset. It uses the sunset times already in the tide tables.")],
-        "Your tide clock now has a night mode that follows the sunset; it's committed. Next, check it on the real screen.")
+        291000)
     session("me", "apps/trail-log", "trail-log", "done", 6 * 1440, [
         ("user", "Why does the exported GPX lose the elevation?"),
-        ("assistant", "The export rounds every point to two fields, so the elevation is dropped on the way out. The import is fine.\n\nI added it back, and a test that exports a hike and reads it in again.")], live=False)
+        ("assistant", "The export rounds every point to two fields, so the elevation is dropped on the way out. The import is fine.\n\nI added it back, and a test that exports a hike and reads it in again.")], 40000, live=False)
 
     put(".demo/replies.json", json.dumps([
         {"when": "idempotency", "wait": 60, "steps": ["Edit(src/webhooks/deliver.ts)"], "say": "Done.", "state": "done"},
@@ -185,6 +204,9 @@ class Demo:
             time.sleep(max(0, 0.08 - (time.time() - t0)))
         self.frames.append((time.time(), None))
 
+    def look(self):
+        return self.t(self.outer, "capture-pane", "-p", "-e", "-N")
+
     def screen(self):
         return self.t(self.outer, "capture-pane", "-p")
 
@@ -211,11 +233,14 @@ class Demo:
             rest(pace)
         rest(0.4)
 
-    def down_to(self, name):
+    def up_to(self, name):
+        self.down_to(name, "Up", "↑")
+
+    def down_to(self, name, key="Down", label="↓"):
         for _ in range(12):
             if re.search(r"^▸.*[●◐✓○].*\b%s " % re.escape(name), self.screen(), re.M):
                 return rest(0.5)
-            self.press("Down", label="↓", secs=0.35)
+            self.press(key, label=label, secs=0.35)
         raise SystemExit("could not get to %s:\n%s" % (name, self.screen()))
 
     def finish_recipe(self):
@@ -237,11 +262,19 @@ class Demo:
 
 def story(d):
     d.say("Every Claude session you have open, and every project, on one screen.", 4.5)
-    d.say("Each session says what it's about. Yellow waits on you, green is working.", 2.5)
+    d.say("Yellow needs you, green is working. Below, the last thing you said and Claude's answer.", 2.5)
     d.press("Down", label="↓", secs=1.0)
     d.press("Down", label="↓", secs=1.0)
     d.press("Up", label="↑", secs=0.3)
     d.press("Up", label="↑", secs=0.5)
+    d.say("Pin the projects you live in with *. They stay at the top.", 1)
+    d.down_to("billing-api")
+    d.press("-l", "*", label="*", secs=1.2)
+    d.down_to("tide-clock")
+    d.press("-l", "*", label="*", secs=1.5)
+    d.up_to("billing-api")
+    d.say("The second line: how much context is left, the branch, and what's waiting there.", 4.5)
+    d.still = d.look()
     d.say("Two accounts, kept apart: everything in the work folder runs on the work login.", 3.5)
 
     d.say("Enter opens a session right there. Answer it…")
@@ -321,6 +354,17 @@ def story(d):
     d.wait("reads it in again")
     rest(2.8)
     d.press("C-z", label="ctrl-z")
+    d.wait("claude ›")
+    d.say("Merged branches left behind? One line at the end of the list clears them.")
+    rest(1)
+    d.type("tidy up", 0.09)
+    d.press("Enter", label="enter")
+    d.wait("tidy ›")
+    rest(2.5)
+    d.press("Enter", label="enter")
+    d.wait("Done")
+    rest(1.5)
+    d.press("Enter", label="enter")
     d.wait("claude ›")
     d.say("hq: a control center for Claude Code, in tmux.   github.com/regionativo/claude-hq", 5)
 
@@ -421,6 +465,30 @@ def draw(shot, odd=()):
     return im
 
 
+def picture(screen, out):
+    """One screen as an SVG, for the README."""
+    from html import escape
+    cw, ch, bar = 8.4, 19, 34
+    width, height = round(COLS * cw + 36), ROWS * ch + bar + 16
+    svg = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" font-family="ui-monospace,SFMono-Regular,'
+           'Menlo,Consolas,monospace" font-size="14"><rect width="%d" height="%d" rx="10" fill="%s"/>' % (width, height, width, height, width, height, BG)]
+    svg += ['<circle cx="%d" cy="17" r="6" fill="%s"/>' % c for c in ((20, "#ea6962"), (40, "#d8a657"), (60, "#a9b665"))]
+    for y, row in enumerate(cells(screen)):
+        x, top = 0, bar + y * ch
+        while x < len(row):
+            c, f, b, bold = row[x]
+            n = next((i for i in range(x, len(row)) if row[i][1:] != (f, b, bold)), len(row))
+            text = "".join(r[0] for r in row[x:n])
+            if b != BG:
+                svg.append('<rect x="%.1f" y="%d" width="%.1f" height="%d" fill="%s"/>' % (18 + x * cw, top, (n - x) * cw, ch, b))
+            if text.strip():
+                svg.append('<text x="%.1f" y="%d" fill="%s" textLength="%.1f"%s xml:space="preserve">%s</text>' % (
+                    18 + x * cw, top + 14, f, (n - x) * cw, ' font-weight="700"' if bold else "", escape(text)))
+            x = n
+    with open(out, "w") as f:
+        f.write("".join(svg) + "</svg>\n")
+
+
 def spare():
     """A second font, for the few signs the first may lack."""
     from PIL import ImageFont
@@ -473,3 +541,4 @@ if __name__ == "__main__":
     if os.environ.get("FRAMES"):
         json.dump(d.frames, open(os.environ["FRAMES"], "w"))
     render(d.frames, OUT)
+    picture(d.still, os.path.join(os.path.dirname(os.path.abspath(OUT)), "index.svg"))
