@@ -1229,7 +1229,9 @@ def cmd_list():
     found.update(look_all(sorted(more)) if more else {})
 
     edge = " " * ((WIDE + 2 if WIDE else 1) + 1)
-    room = int(ENV("HQ_COLS") or 200) - len(edge) - 9
+    # HQ_COLS is the list's width when the INDEX opened. fzf knows how wide it is now.
+    now = ENV("HQ_SHARE") and int(ENV("FZF_COLUMNS") or 0) * int(ENV("HQ_SHARE")) // 100
+    room = int(now or ENV("HQ_COLS") or 200) - len(edge) - 9
     rows_all, rows_full, rows_short, headed = [], [], [], {}
 
     def emit(row, keep=True, under=""):
@@ -1258,7 +1260,7 @@ def cmd_list():
         own = r.get("name") or r["id"]
         return "attach\t%s\t%s\t%s\t%s\t%s\t%s" % (
             acct, r["id"], two_lines(acct, state, own if name in ("", own) else "%s (%s)" % (name, own), r["used"], cwd, root_of(cwd), left,
-                                         [DIM + shells[r["id"]]] if r["id"] in shells else []),
+                                         [fg(GREEN) + shells[r["id"]]] if r["id"] in shells else []),
             r.get("cwd") or HOME, own, r.get("sessionId", ""))
 
     def project(path, when, word=""):
@@ -1327,7 +1329,7 @@ def cmd_list():
 
     # At the end, a new scratchpad and what can be cleaned up.
     first = NAMES[0]
-    other = "   " + FAINT + "ctrl-t: on " + NAMES[1] + OFF if WIDE else ""
+    other = "   " + FAINT + "@: on " + NAMES[1] + OFF if WIDE else ""
     emit("scratch\t%s\t%s\t%s %s+%s   %snew scratchpad%s%s\t%s\tscratch\t" % (
         first, SCRATCH[first], tag(first), fg(ORANGE, "1;"), OFF, fg(ORANGE), OFF, other, SCRATCH[first]))
     go, _ = cluttered(found, rows)

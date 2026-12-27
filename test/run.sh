@@ -233,6 +233,16 @@ ok "where it is has a line of its own"   'until_ok "t capture-pane -p -t $main |
 ok "the pane below has the conversation" 'until_ok "t capture-pane -p -t $main | grep -A9 \"^ *you\" | grep -q \"Which colour?\""'
 t send-keys -t "$main" -l '*'; ok "* pins it"        'until_ok "grep -q /desk\$ $HQ_STATE/pins"'; sleep 1
 t send-keys -t "$main" -l '*'; ok "and unpins it"    'until_ok "! grep -q /desk\$ $HQ_STATE/pins"'; sleep 1
+long="a-branch-with-a-long-name"; git -C "$z" symbolic-ref HEAD refs/heads/$long; git -C "$z" commit -q --allow-empty -m x
+t resize-window -t hq -x 72 -y 45; sleep 2
+ok "a narrow window cuts the branch short" 'until_ok "grep -q a-branch.*… ~/.cache/hq/all && ! grep -q $long ~/.cache/hq/all"'
+t resize-window -t hq -x 150 -y 45
+ok "a wider one shows all of it"         'until_ok "grep -q $long ~/.cache/hq/all"'
+git -C "$z" symbolic-ref HEAD refs/heads/main; git -C "$z" branch -q -D $long
+t send-keys -t "$main" C-u; t send-keys -t "$main" -l "lobby another"; sleep 1
+ok "@ starts one on the other account"   '! grep -qs "$HOME/desk" ~/.claude-work/fake-agents.json && t send-keys -t "$main" -l @ && until_ok "grep -qs $HOME/desk ~/.claude-work/fake-agents.json"'
+t respawn-pane -k -t "$main" "$hq" home; until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
+t send-keys -t "$main" -l "89%"; sleep 1
 t send-keys -t "$main" Enter
 ok "enter opens that session"            'until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $many ]]"'
 t set-environment -gu FAKE_ATTACH
