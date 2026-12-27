@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""A stand-in for the claude CLI in hq's demo: made-up sessions, with scripted replies.
+
+Knows only what hq calls: agents, stop, rm, attach and --bg [--resume]. The replies come
+from $HQ_DEMO/replies.json: [{"when": words in the prompt, "wait": seconds, "steps": [...],
+"say": text, "state": "done" or "blocked"}]."""
+import json, os, re, select, shutil, subprocess, sys, termios, textwrap, time, tty, uuid
+
+HOME = os.environ["HOME"]
+CFG = os.environ.get("CLAUDE_CONFIG_DIR", HOME + "/.claude")
+DB = CFG + "/fake-agents.json"
+a = sys.argv[1:]
+
+
+def load():
+    try:
+        return json.load(open(DB))
+    except OSError:
+        return []
+
+
+def save(rows):
+    with open(DB + ".new", "w") as f:
+        json.dump(rows, f)
+    os.replace(DB + ".new", DB)
+
+
+def update(ident, **values):
+    rows = load()
+    for r in rows:
+        if r["id"] == ident:
+            r.update(values)
+    save(rows)
+
+
+def transcript(row):
+    return "%s/projects/%s/%s.jsonl" % (CFG, re.sub("[^A-Za-z0-9]", "-", row["cwd"]), row["sessionId"])
+
+
+def hook(row, event):
+    subprocess.run([os.environ["HQ_DEMO_ROOT"] + "/lib/hq-hook"], text=True,
+                   input=json.dumps({"session_id": row["sessionId"], "hook_event_name": event}))
+
+
+def rgb(h, s, bold=False):
+    return "\033[%s38;2;%d;%d;%dm%s\033[0m" % ("1;" if bold else "", *(int(h[i:i + 2], 16) for i in (1, 3, 5)), s)
+
+
+def attach(ident):
+    row = next(r for r in load() if r["id"] == ident)
+    if not row.get("pid"):
+        update(ident, pid=1)
+    log, replies = transcript(row), json.load(open(os.environ["HQ_DEMO"] + "/replies.json"))
+    items, typed, busy, drawn = [], "", None, None
+    for l in open(log):
+        e = json.loads(l)
+        if e["type"] in ("user", "assistant", "demo-step"):
+            c = e["message"]["content"]
+            items.append((e["type"], c if isinstance(c, str) else c[0]["text"]))
+    if row["state"] == "working":
+        busy = (time.time() + 999, [], None)
+
+    def add(kind, text):
+        items.append((kind, text))
+        content = text if kind == "user" else [{"type": "text", "text": text}]
+        with open(log, "a") as f:
+            f.write(json.dumps({"type": kind, "cwd": row["cwd"], "message": {"content": content}}) + "\n")
+
+    def draw():
+        w, h = shutil.get_terminal_size()
+        out = []
+        for kind, text in items:
+            mark, colour = {"user": ("❯ ", "#89b482"), "assistant": ("● ", "#d4be98"), "demo-step": ("● ", "#928374")}[kind]
+            for para in text.split("\n"):
+                for line in textwrap.wrap(para, min(w, 104) - 4) or [""]:
+                    out.append(rgb("#e78a4e" if kind == "assistant" else colour, mark) + rgb(colour, line))
+                    mark = "  "
+            if kind != "demo-step":
+                out.append("")
+        if busy:
+            out += [rgb("#e78a4e", "✻ Working… ") + rgb("#665c54", "ctrl-z leaves, the work goes on"), ""]
+        out = out[-(h - 4):]
+        out += [""] * (h - 4 - len(out))
+        line = rgb("#504945", "─" * w)
+        out += [line, rgb("#d4be98", "❯ ", True) + typed, line]
+        sys.stdout.write("\033[?25l\033[H" + "".join(l + "\033[K\r\n" for l in out) + "\033[J\033[%d;%dH\033[?25h" % (h - 2, 3 + len(typed)))
+        sys.stdout.flush()
+
+    fd = sys.stdin.fileno()
+    was = termios.tcgetattr(fd)
+    tty.setraw(fd)
+    sys.stdout.write("\033[?1049h")
+    try:
+        while True:
+            now = (len(items), typed, bool(busy), shutil.get_terminal_size())
+            if now != drawn:
+                draw()
+                drawn = now
+            if select.select([fd], [], [], 0.05)[0]:
+                for ch in os.read(fd, 1024).decode("utf-8", "ignore"):
+                    if ch == "\x1a":
+                        return
+                    if ch == "\r" and typed:
+                        text, typed = typed, ""
+                        add("user", text)
+                        update(ident, state="working", status="busy")
+                        hook(row, "UserPromptSubmit")
+                        r = next(r for r in replies if r["when"] in text)
+                        each = r["wait"] / (len(r["steps"]) + 1)
+                        busy = (time.time() + each, list(r["steps"]), (r, each))
+                    elif ch == "\x7f":
+                        typed = typed[:-1]
+                    elif ch.isprintable():
+                        typed += ch
+            if busy and busy[2] and time.time() > busy[0]:
+                (r, each), steps = busy[2], busy[1]
+                if steps:
+                    add("demo-step", steps.pop(0))
+                    busy = (time.time() + each, steps, (r, each))
+                else:
+                    for path, text in r.get("files", {}).items():
+                        with open(os.path.join(row["cwd"], path), "w") as f:
+                            f.write(text)
+                    add("assistant", r["say"])
+                    busy = None
+                    update(ident, state=r["state"], status="idle")
+                    hook(row, "Stop")
+    finally:
+        sys.stdout.write("\033[?1049l")
+        sys.stdout.flush()
+        termios.tcsetattr(fd, termios.TCSADRAIN, was)
+
+
+if a[:1] == ["--version"]:
+    print("2.1.347 (Claude Code)")
+elif a[:1] == ["agents"]:
+    print(json.dumps([r for r in load() if "--all" in a or r.get("pid")]))
+elif a[:1] == ["stop"]:
+    update(a[1], pid=None)
+elif a[:1] == ["rm"]:
+    save([r for r in load() if r["id"] != a[1]])
+elif a[:1] == ["attach"]:
+    attach(a[1])
+elif "--bg" in a:
+    resumed = "--resume" in a
+    sid = a[a.index("--resume") + 1] if resumed else str(uuid.uuid4())
+    row = dict(id=sid[:8], sessionId=sid, cwd=os.getcwd(), name=a[a.index("-n") + 1], kind="background",
+               state="done" if resumed else "blocked", pid=1, startedAt=time.time() * 1000)
+    os.makedirs(os.path.dirname(transcript(row)), exist_ok=True)
+    open(transcript(row), "a").close()
+    save(load() + [row])
+    print("backgrounded · %s · %s" % (row["id"], row["name"]))
