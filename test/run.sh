@@ -233,7 +233,7 @@ ok "where it is has a line of its own"   'until_ok "t capture-pane -p -t $main |
 ok "the pane below has the conversation" 'until_ok "t capture-pane -p -t $main | grep -A9 \"^ *you\" | grep -q \"Which colour?\""'
 t send-keys -t "$main" -l '*'; ok "* pins it"        'until_ok "grep -q /desk\$ $HQ_STATE/pins"'; sleep 1
 t send-keys -t "$main" -l '*'; ok "and unpins it"    'until_ok "! grep -q /desk\$ $HQ_STATE/pins"'; sleep 1
-long=a-branch-with-a-long-name; git -C "$z" symbolic-ref HEAD refs/heads/$long; git -C "$z" commit -q --allow-empty -m x
+long="a-branch-with-a-long-name"; git -C "$z" symbolic-ref HEAD refs/heads/$long; git -C "$z" commit -q --allow-empty -m x
 t resize-window -t hq -x 72 -y 45; sleep 2
 ok "a narrow window cuts the branch short" 'until_ok "grep -q a-branch.*… ~/.cache/hq/all && ! grep -q $long ~/.cache/hq/all"'
 t resize-window -t hq -x 150 -y 45
