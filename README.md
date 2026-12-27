@@ -4,7 +4,9 @@ A project-first control center for [Claude Code](https://code.claude.com), built
 
 One screen lists every Claude session you have running and every project you could start one in. Pick one and it opens right there; leave it and the list comes back, while Claude keeps working in the background.
 
-![The INDEX: running sessions first, then scratchpads and projects, with a preview below](docs/index.svg)
+![Answering a session, starting a scratchpad and promoting it to a project, opening a shell, answering in a popup, and searching old conversations](docs/demo.gif)
+
+<sub>The projects and replies are made up; hq is real. [`demo/record.py`](demo/record.py) records it.</sub>
 
 ## What it does
 
@@ -35,6 +37,8 @@ With [tpm](https://github.com/tmux-plugins/tpm), `set -g @plugin 'regionativo/cl
 ## Keys
 
 In the INDEX, each session shows its folder and git branch and, below, what it is about: the recap Claude Code writes when you've been away, or what you asked since, in quotes. One that waits on you adds Claude's question. The name is yellow while it waits, green while it works. An orange `+` before its name means it runs in a scratchpad.
+
+![The INDEX: running sessions first, then scratchpads and projects, with a preview below](docs/index.svg)
 
 | Key | |
 |---|---|
