@@ -52,9 +52,9 @@ An orange `+` means it is a scratchpad. The second line is the folder, how much 
 
 Pull requests need [`gh`](https://cli.github.com), logged in. hq asks GitHub for yours at most once a minute, when you look at the INDEX; `HQ_GH=off` in the config stops that. "To pull" is as fresh as your last `git fetch`.
 
-**Tidy up**, at the end of the list, is there only when something can go without losing anything: branches whose work is in the main branch (squash merges too), their worktrees, and scratchpads untouched for a month. Enter lists them, all marked; enter again clears them. It leaves alone any worktree with uncommitted files, files only git ignores (such as `.env`), or a session in it, and says why. Branches can be brought back with the commands in `~/.local/state/hq/tidied.log`, and scratchpads go to the Trash. `hq tidy` does the same from a shell. Branches on GitHub are never touched.
+**Tidy up**, at the top of the list under the new scratchpad, is there only when something can go without losing anything: branches whose work is in the main branch (squash merges too), their worktrees, and scratchpads untouched for a month. Enter lists them, all marked; enter again clears them. It leaves alone any worktree with uncommitted files, files only git ignores (such as `.env`), or a session in it, and says why. Branches can be brought back with the commands in `~/.local/state/hq/tidied.log`, and scratchpads go to the Trash. `hq tidy` does the same from a shell. Branches on GitHub are never touched.
 
-![The INDEX: pinned projects first, then the rest by last used, with the last exchange below](docs/index.svg)
+![The INDEX: a new scratchpad and tidying up first, then pinned projects, then the rest by last used, with the last exchange below](docs/index.svg)
 
 | Key | |
 |---|---|

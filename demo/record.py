@@ -355,7 +355,7 @@ def story(d):
     rest(2.8)
     d.press("C-z", label="ctrl-z")
     d.wait("claude ›")
-    d.say("Merged branches left behind? One line at the end of the list clears them.")
+    d.say("Merged branches left behind? One line at the top of the list clears them.")
     rest(1)
     d.type("tidy up", 0.09)
     d.press("Enter", label="enter")
