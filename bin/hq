@@ -32,8 +32,8 @@
 #   *        pin the project, or unpin it
 #   ctrl-r   refresh
 # Type a folder path that isn't listed and press enter to start a session there.
-# Inside a session, ctrl-z leaves it running and brings the INDEX back; /exit,
-# or prefix X, stops it first.
+# Inside a session, ctrl-z (or Claude's left arrow) leaves it running and brings the
+# INDEX back; /exit, Claude's /stop, or prefix X stops it first.
 # Panes you split beside a session belong to it: they leave and return with it.
 #
 # Config: ~/.config/hq/config (see config.example).
@@ -337,16 +337,17 @@ attach() {  # attach ACCOUNT ID [NAME]: in this pane, until you leave it
   if (( rc != 0 && rc != 200 && SECONDS - t0 < 3 )); then printf '\n'; pause "hq: could not open $name ($id)."; fi
 }
 
-# attach_ending ACCOUNT ID: `claude attach`, but /exit, or the stop key, stops the
+# attach_ending ACCOUNT ID: `claude attach`, but /exit, /stop or the stop key stops the
 # session as well (Claude only goes back to its agent view and leaves it running).
 # Returns 200 when it did.
 attach_ending() {
-  local acct=$1 id=$2 rc watch
+  local acct=$1 id=$2 rc watch t0=$SECONDS
   rm -f "$HQ_STATE/$id.exited"
   lib exitwatch "$acct" "$id" "$$" </dev/null >/dev/null 2>&1 & watch=$!
   claude_as "$acct" attach "$id"; rc=$?
   kill "$watch" 2>/dev/null
-  if [[ -e $HQ_STATE/$id.exited ]]; then
+  # /stop ends the session from inside, and the attach may be gone before the watcher sees it
+  if [[ -e $HQ_STATE/$id.exited ]] || { (( SECONDS - t0 >= 3 )) && ! lib running "$acct" "$id"; }; then
     rm -f "$HQ_STATE/$id.exited"
     stop_session "$acct" "$id"
     return 200

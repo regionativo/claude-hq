@@ -172,8 +172,45 @@ now() { date -u +%FT%T.000Z; }
 sleep 1; echo '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"<command-name>/exit</command-name>"}]},"timestamp":"'"$(now)"'"}' >> "$(log_of "$two")"
 sleep 3
 ok "a tool's output that mentions /exit is not one" '[[ $(t show-options -p -t $main -qv @hq_sid) == "$two" ]]'
+# Claude turns the attach into its agent view before it has written /exit down
+client() { ps -A -o pid=,args= | awk -v id="$1" '$NF == id && $(NF-1) == "attach" {print $1}'; }
+pid=$(client "$two"); kill -USR1 "$pid"
+until_ok "ps -o args= -p $pid | grep -q 'agents\$'"
 echo '{"type":"user","message":{"content":"<command-name>/exit</command-name>"},"timestamp":"'"$(now)"'"}' >> "$(log_of "$two")"
 ok "/exit leaves the session and stops it" 'until_ok "[[ -z \$(t show-options -p -t $main -qv @hq_sid) ]]" && stopped "$two"'
+ok "even from Claude's agent view"       '! ps -p $pid >/dev/null'
+mkdir "$HOME/stopper"; "$hq" new ~/stopper >/dev/null 2>&1
+st=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[-1]["id"])' "$HOME/.claude/fake-agents.json")
+until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $st ]]"; sleep 1
+# the left arrow goes to the agent view too, and leaves the session running: hq goes back to the INDEX
+pid=$(client "$st"); kill -USR1 "$pid"
+ok "the arrow to Claude's agent view brings the INDEX back" 'until_ok "[[ -z \$(t show-options -p -t $main -qv @hq_sid) ]]" && ! ps -p $pid >/dev/null'
+ok "and leaves the session running"      '[[ ! -e $HQ_STATE/$st.stopped ]] && "$hq" status | grep -q "\"$st\""'
+# Claude's /stop leaves no record in the conversation: only the attach going to the agent view, and the session's process ending
+show "$st"; until_ok "[[ -n \$(client $st) ]]"; sleep 1
+pid=$(client "$st"); kill -USR1 "$pid"; until_ok "ps -o args= -p $pid | grep -q 'agents\$'"
+python3 - "$HOME/.claude/fake-agents.json" "$st" <<'J'
+import json, sys
+rows = json.load(open(sys.argv[1]))
+for r in rows:
+    if r["id"] == sys.argv[2]:
+        r.pop("pid", None); r["state"] = "done"
+json.dump(rows, open(sys.argv[1], "w"))
+J
+ok "so does Claude's own /stop"          'until_ok "[[ -z \$(t show-options -p -t $main -qv @hq_sid) ]]" && [[ -e $HQ_STATE/$st.stopped ]]'
+# and when the attach ends on its own after /stop, before the watcher has seen the agent view
+show "$st"; until_ok "[[ -n \$(client $st) ]]"; sleep 3
+python3 - "$HOME/.claude/fake-agents.json" "$st" <<'J'
+import json, sys
+rows = json.load(open(sys.argv[1]))
+for r in rows:
+    if r["id"] == sys.argv[2]:
+        r.pop("pid", None)
+json.dump(rows, open(sys.argv[1], "w"))
+J
+kill "$(client "$st")"
+ok "a session gone when you leave it was stopped by you" 'until_ok "[[ -z \$(t show-options -p -t $main -qv @hq_sid) ]]" && until_ok "[[ -e $HQ_STATE/$st.stopped ]]"'
+until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"
 mkdir "$HOME/spot"; "$hq" new ~/spot >/dev/null 2>&1
 spot=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[-1]["id"])' "$HOME/.claude/fake-agents.json")
 until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $spot ]]"; sleep 1

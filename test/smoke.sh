@@ -98,8 +98,17 @@ ok "filed under the new folder"          '[[ -s $cfg/projects/$(slug "$new")/$si
 id=$(ours id)
 # The promoted folder is a new git repo: Claude asks to trust it first.
 if screen | grep -q "Trust this folder"; then t send-keys -t hq:control Down; sleep 0.5; t send-keys -t hq:control Enter; sleep 2; fi
+# Leaving the session: /exit, /stop and the left arrow all take Claude to its agent view, never shown in hq.
+reopen() { t respawn-pane -k -t hq:control "$hq" home attach smoke "$id" smoke; until_ok 20 "screen | grep -q '❯'"; sleep 2; }
+t send-keys -t hq:control Left
+ok "the arrow brings the INDEX back"     'until_ok 15 "screen | grep -q \"new scratchpad\""'
+ok "and leaves the session running"      '[[ ! -e $HQ_STATE/$id.stopped ]] && claude_real agents --json | grep -q $sid'
+reopen
 t send-keys -t hq:control -l /exit; sleep 1; t send-keys -t hq:control Enter
 ok "/exit stops it and brings the INDEX back" 'until_ok 15 "[[ \$(ours state) == stopped ]]" && until_ok 10 "screen | grep -q \"new scratchpad\""'
+reopen
+t send-keys -t hq:control -l /stop; sleep 1; t send-keys -t hq:control Enter
+ok "so does Claude's /stop"              'until_ok 15 "[[ -e $HQ_STATE/$id.stopped ]]" && until_ok 10 "screen | grep -q \"new scratchpad\"" && ! claude_real agents --json | grep -q $sid'
 clear_ours
 ok "a cleared session is gone"           '[[ -z $(ours id) ]]'
 exit $fail
