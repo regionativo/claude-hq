@@ -183,6 +183,14 @@ t send-keys -t "$main" -l "$HOME/spot"; sleep 1; t send-keys -t "$main" Enter
 ok "enter on its folder asks"            'until_ok "t capture-pane -p -t $main | grep -q \"You stopped spot here. It was on: paint the fence\""'
 t send-keys -t "$main" Enter
 ok "and enter resumes it, not a new one" 'until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $spot ]]" && [[ $(grep -o "\"cwd\": \"$HOME/spot\"" ~/.claude/fake-agents.json | wc -l) -eq 1 ]]'
+
+# hq updated under a running INDEX (git pull, brew upgrade): back from a session, it restarts on the new code
+mkdir "$HOME/hqcopy"; cp -R "$root/bin" "$root/lib" "$HOME/hqcopy/"
+t set-option -p -t "$main" -u @hq_sid
+t respawn-pane -k -t "$main" env FAKE_ATTACH=3 "$HOME/hqcopy/bin/hq" home attach me "$spot" x
+args() { ps -o args= -p "$(t display-message -p -t "$main" '#{pane_pid}')" 2>/dev/null; }
+until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $spot ]]"; echo '# updated' >> "$HOME/hqcopy/bin/hq"
+ok "an updated hq restarts in the control pane" 'until_ok "[[ \$(args) == *hqcopy/bin/hq\ home ]]" && until_ok "t capture-pane -p -t $main | grep -q \"claude ›\""'
 t kill-pane -t "$above"; t set-environment -gu FAKE_ATTACH; unset FAKE_ATTACH
 
 # opened from the INDEX, in place, the pane's folder has to follow
