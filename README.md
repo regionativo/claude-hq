@@ -75,7 +75,7 @@ Pull requests need [`gh`](https://cli.github.com), logged in. hq asks GitHub for
 | `@` | start on the next account |
 | `ctrl-a` / `ctrl-r` | show every project / refresh |
 
-Type a folder path that isn't listed and press enter to start there. **Inside a session, `ctrl-z` leaves it running and brings the INDEX back.**
+Type a folder path that isn't listed and press enter to start there. **Inside a session, `ctrl-z` leaves it running and brings the INDEX back; `/exit` stops it first.** Enter on a project whose last session you stopped offers to resume that conversation, or to start a new one.
 
 Anywhere in tmux, after your prefix:
 
@@ -85,6 +85,7 @@ Anywhere in tmux, after your prefix:
 | `P` | new scratchpad | `@hq_scratch_key` |
 | `A` | the session that has waited longest | `@hq_next_key` |
 | `T` | show or hide the session's shell | `@hq_shell_key` |
+| `X` | stop the open session, back to the INDEX | `@hq_stop_key` |
 | `S` in copy mode | send the selection to a session | `@hq_send_key` |
 
 Change one with `set -g @hq_pick_key g` before the line that loads hq, or set it to `none` to leave that key alone. Clicking names in the status bar needs `set -g mouse on`.
