@@ -9,7 +9,6 @@
     agents                every account's sessions, as JSON
     ids ACCOUNT DIR       ids of the background sessions in a folder
     latest ACCOUNT DIR    id of the newest saved conversation in a folder
-    resumable ACCOUNT DIR the session you stopped there last: ID NAME WHAT_YOU_ASKED
     exitwatch ACCOUNT ID PID   while PID has that session open, end it on /exit
     end ID PID            close the `claude attach ID` PID runs, noting it should stop
     stale DAYS            scratchpads untouched that long
@@ -190,8 +189,9 @@ def background(rows):
 
 
 def is_open(r):
-    """You haven't stopped or cleared it. Claude says "done" both of a session you stopped after
-    its turn ended and of one whose process it ended itself, so hq notes the ones you stopped."""
+    """You haven't stopped or cleared it. Claude's own word for a session it isn't running
+    ("done", "stopped", "failed") doesn't tell whether you stopped it or Claude ended its process
+    itself, so only hq's note of the ones you stopped counts. Attach brings the others back."""
     mark = "%s/%s.stopped" % (STATE, r["id"])
     if r.get("active"):
         if os.path.exists(mark):   # opened again, outside hq
@@ -200,7 +200,7 @@ def is_open(r):
             except OSError:
                 pass
         return True
-    return r.get("state") == "done" and not os.path.exists(mark)
+    return not os.path.exists(mark)
 
 
 def last_used(r, sid=None):
@@ -209,21 +209,14 @@ def last_used(r, sid=None):
     return max([(r.get("startedAt") or 0) / 1000, mtime("%s/%s.opened" % (STATE, r["id"]))] + [mtime(f) for f in logs])
 
 
-def stopped_sessions(rows, roots):
-    """Sessions you stopped in these folders (git roots) in the last 30 days, with something said
-    in them: {root: (used, acct, r, what you last asked)}, the last used in each."""
+def stopped_last(rows, roots):
+    """When you last used a session you stopped, in each of these folders (git roots)."""
     out = {}
     for r in background(rows):
         root = root_of(r.get("cwd") or HOME)
-        if root not in roots or is_open(r):
-            continue
-        sid = newest_conversation(r["acct"], r.get("sessionId", ""))   # Claude lists the one before any /clear
-        used = last_used(r, sid)
-        if time.time() - used > 30 * 86400 or used <= out.get(root, (0,))[0]:
-            continue
-        asked, said = session_lines(r["acct"], sid)
-        if said != NOTHING and (asked or said):
-            out[root] = (used, r["acct"], r, asked)
+        if root in roots and not is_open(r):
+            # Claude lists the conversation from before any /clear
+            out[root] = max(out.get(root, 0), last_used(r, newest_conversation(r["acct"], r.get("sessionId", ""))))
     return out
 
 
@@ -1122,17 +1115,6 @@ def cmd_ids(acct, folder):
             print(r["id"])
 
 
-def cmd_resumable(acct, folder):
-    """The session you used last of those you stopped in a folder, if something was said in it:
-    ID, NAME and what you last asked. Enter on the project offers it back."""
-    here = os.path.realpath(folder)
-    rows = [r for r in agents() if r["acct"] == acct and os.path.realpath(r.get("cwd") or "/") == here]
-    found = stopped_sessions(rows, {root_of(here)})
-    if found:
-        _, _, r, asked = list(found.values())[0]
-        print("%s\t%s\t%s" % (r["id"], r.get("name") or r["id"], " ".join(asked.split())[:90]))
-
-
 def attach_client(bid, parent):
     """The pid of `claude attach BID` that PARENT started, or None."""
     try:
@@ -1469,19 +1451,21 @@ def cmd_list():
         emit("tidy\t-\t-\t%s%s✦%s   %stidy up%s  %s%s%s\t\ttidy\t" % (
             edge, fg(ORANGE), OFF, TEXT, OFF, DIM, " · ".join(t for n, t in kinds if n), OFF))
 
-    # A pinned project is its latest session, or the project itself when it has none, or when
-    # the one you used last is one you stopped: then enter offers that back.
-    top, shown = [], set()
-    stopped = stopped_sessions(rows, set(pinned))
-    for real in pinned:
-        if real in stopped and real in projects and stopped[real][0] > (by_root[real][0][0] if real in by_root else 0):
-            top.append((stopped[real][0], project(projects[real][1], stopped[real][0], "stopped"), os.path.basename(real)))
-        elif real in by_root:
+    # A project is the session you used last there, or the project itself, which starts a new
+    # one, when it has none or when the one you used last is one you stopped.
+    stopped = stopped_last(rows, set(projects))
+    shown = set()
+
+    def face(real):
+        when, path = projects[real]
+        if real in by_root and by_root[real][0][0] > stopped.get(real, 0):
             used, acct, r = by_root[real][0]
-            top.append((used, session(acct, r, os.path.basename(real) if real != os.path.realpath(BASE) else BASE_NAME), os.path.basename(real)))
             shown.add(r["id"])
-        elif real in projects:
-            top.append((projects[real][0], project(projects[real][1], projects[real][0]), os.path.basename(real)))
+            return used, session(acct, r, os.path.basename(real) if real != os.path.realpath(BASE) else BASE_NAME)
+        when = max(when, stopped.get(real, 0))
+        return when, project(path, when)
+
+    top = [face(real) + (os.path.basename(real),) for real in pinned if real in projects]
     top.sort(key=lambda t: -t[0])
     for i, (_, row, _) in enumerate(top):
         emit(row, i < PINS_SHOWN, "PINNED")
@@ -1490,9 +1474,6 @@ def cmd_list():
             edge, DIM, len(top) - PINS_SHOWN, ", ".join(t[2] for t in top[PINS_SHOWN:]), OFF))
 
     hidden, recent = 0, []
-    for acct, r in sessions:
-        if r["id"] not in shown:
-            recent.append((r["used"], session(acct, r), in_view(r)))
     for real, (when, path) in projects.items():
         status, days, has = notes.get(real, {}).get("status", ""), (time.time() - when) / 86400, by_root.get(real, [])
         keep = (status not in QUIET and (status or days < LOOSE_DAYS)) or days < QUIET_DAYS or real == os.path.realpath(BASE)
@@ -1502,7 +1483,10 @@ def cmd_list():
             if has:
                 rows_all.append(project(path, when, "start another session"))
         else:
-            recent.append((when, project(path, when), keep))
+            recent.append(face(real) + (keep,))
+    for acct, r in sessions:
+        if r["id"] not in shown:
+            recent.append((r["used"], session(acct, r), in_view(r)))
     recent.sort(key=lambda t: -t[0])
     for _, row, keep in recent:
         hidden += not keep
@@ -1721,7 +1705,7 @@ def main():
         {"list": cmd_list, "ids": cmd_ids, "latest": cmd_latest, "index": cmd_index, "badge": cmd_badge,
          "waiting": cmd_waiting, "seen": cmd_seen, "status": cmd_status, "pin": cmd_pin, "repin": cmd_repin, "prs": cmd_prs,
          "tidy": cmd_tidy, "tidy-kept": cmd_tidy_kept, "tidy-do": cmd_tidy_do, "hooks": cmd_hooks, "note": cmd_note,
-         "resumable": cmd_resumable, "end": cmd_end, "exitwatch": cmd_exitwatch}[cmd](*args)
+         "end": cmd_end, "exitwatch": cmd_exitwatch}[cmd](*args)
 
 
 if __name__ == "__main__":

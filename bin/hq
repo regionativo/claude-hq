@@ -744,27 +744,9 @@ choose() {  # choose MODE: the INDEX. Returns 130 when closed with esc.
     attach)  open_session "$mode" "$acct" "$target" "$name" "$cwd" ;;
     tidy)    tidy ;;
     scratch) printf '\n'; new_scratch "$mode" "$acct" --ask ;;
-    new)     resume_or_start "$mode" "$acct" "$target" ;;
+    new)     start_session "$mode" "$acct" "$target" ;;
   esac
   return 0
-}
-
-# resume_or_start MODE ACCOUNT DIR: a project row. If the last session there is one
-# you stopped, offer it back before starting a new one.
-resume_or_start() {
-  local mode=$1 acct=$2 dir=$3 rid rname asked reply rc
-  IFS=$'\t' read -r rid rname asked < <(lib resumable "$acct" "$dir")
-  if [[ -n ${rid:-} ]]; then
-    printf '\nYou stopped %s here.%s\n' "$rname" "${asked:+ You last asked: $asked}"
-    # ctrl-c goes back to the INDEX. bash 3.2 restarts a read after a trap, so the read
-    # runs in a subshell, which ctrl-c ends; the trap only keeps hq itself alive.
-    trap : INT
-    reply=$(read -rp 'Enter resumes it · n starts a new session · ctrl-c cancels › ' r && printf %s "$r"); rc=$?
-    trap - INT
-    (( rc == 0 )) || return 0
-    if [[ $reply != [nN]* ]]; then open_session "$mode" "$acct" "$rid" "$rname" "$dir"; return; fi
-  fi
-  start_session "$mode" "$acct" "$dir"
 }
 
 # A git pull or brew upgrade changes hq under the control pane, but bash keeps

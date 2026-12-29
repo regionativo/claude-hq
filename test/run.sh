@@ -178,33 +178,15 @@ mkdir "$HOME/spot"; "$hq" new ~/spot >/dev/null 2>&1
 spot=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[-1]["id"])' "$HOME/.claude/fake-agents.json")
 until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $spot ]]"; sleep 1
 echo '{"type":"user","message":{"content":"paint the fence"}}' >> "$(log_of "$spot")"
-ok "an open session is not offered back" '[[ -z $(lib resumable me ~/spot) ]]'
 "$hq" end "$main"
 ok "so does the stop key"                'until_ok "[[ -z \$(t show-options -p -t $main -qv @hq_sid) ]]" && stopped "$spot"'
-ok "and then it is offered back"         '[[ $(lib resumable me ~/spot) == "$spot	spot	paint the fence" ]]'
-# after /clear Claude still lists the conversation from before it; the prompt may sit far back
+# after /clear Claude still lists the conversation from before it
 spotlog=$(log_of "$spot"); cleared="$(dirname "$spotlog")/$(python3 -c 'import uuid; print(uuid.uuid4())').jsonl"
-python3 - "$cleared" "$(basename "$spotlog" .jsonl)" <<'J'
-import json, sys
-out, sid = sys.argv[1:]
-with open(out, "w") as f:
-    for e in ({"type": "derived-from", "v": 1, "sessions": [{"type": "claude_code_session", "id": sid, "via": "clear"}]},
-              {"type": "user", "message": {"content": "carry on with the gate"}},
-              {"type": "api-request-blob", "message": {"role": "user", "content": "x" * 500000}},
-              {"type": "last-prompt", "lastPrompt": "carry on with the gate"},
-              {"type": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}}):
-        f.write(json.dumps(e, separators=(",", ":")) + "\n")
-J
-ok "it shows what came after /clear, however far back" '[[ $(lib resumable me ~/spot) == "$spot	spot	carry on with the gate" ]]'
+printf '{"type":"derived-from","v":1,"sessions":[{"type":"claude_code_session","id":"%s","via":"clear"}]}\n' "$(basename "$spotlog" .jsonl)" > "$cleared"
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 t send-keys -t "$main" -l "$HOME/spot"; sleep 1; t send-keys -t "$main" Enter
-ok "enter on its folder asks"            'until_ok "t capture-pane -p -t $main | grep -q \"You stopped spot here. You last asked: carry on with the gate\""'
-t send-keys -t "$main" C-c
-ok "ctrl-c there goes back to the INDEX" 'until_ok "! t capture-pane -p -t $main | grep -q \"You stopped\" && t capture-pane -p -t $main | grep -q \"claude ›\""'
-sleep 1; t send-keys -t "$main" -l "$HOME/spot"; sleep 1; t send-keys -t "$main" Enter
-until_ok "t capture-pane -p -t $main | grep -q 'You stopped spot'"
-t send-keys -t "$main" Enter
-ok "and enter resumes it, not a new one" 'until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $spot ]]" && [[ $(grep -o "\"cwd\": \"$HOME/spot\"" ~/.claude/fake-agents.json | wc -l) -eq 1 ]]'
+ok "enter on its folder starts a new one, and asks nothing" 'until_ok "[[ -n \$(t show-options -p -t $main -qv @hq_sid) && \$(t show-options -p -t $main -qv @hq_sid) != $spot ]]" && [[ $(grep -o "\"cwd\": \"$HOME/spot\"" ~/.claude/fake-agents.json | wc -l) -eq 2 ]]'
+"$hq" end "$main"; until_ok "[[ -z \$(t show-options -p -t $main -qv @hq_sid) ]]"
 
 # hq updated under a running INDEX (git pull, brew upgrade): back from a session, it restarts on the new code
 mkdir "$HOME/hqcopy"; cp -R "$root/bin" "$root/lib" "$HOME/hqcopy/"
@@ -213,14 +195,24 @@ t respawn-pane -k -t "$main" env FAKE_ATTACH=3 "$HOME/hqcopy/bin/hq" home attach
 args() { ps -o args= -p "$(t display-message -p -t "$main" '#{pane_pid}')" 2>/dev/null; }
 until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $spot ]]"; echo '# updated' >> "$HOME/hqcopy/bin/hq"
 ok "an updated hq restarts in the control pane" 'until_ok "[[ \$(args) == *hqcopy/bin/hq\ home ]]" && until_ok "t capture-pane -p -t $main | grep -q \"claude ›\""'
-# a pinned folder whose last-used session you stopped: enter offers that one, not an older open one
+# a pinned folder whose last-used session you stopped: enter starts a new one, not an older open one
 "$hq" new ~/spot >/dev/null 2>&1
 older=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[-1]["id"])' "$HOME/.claude/fake-agents.json")
 "$hq" stop me "$spot"; sleep 1; touch "$cleared"; "$hq" pin ~/spot >/dev/null
 pinrow() { "$hq" _refresh | plain | grep "^\(new\|attach\)	me	" | grep -m1 "spot"; }
-ok "a pinned folder shows the session you stopped last" '[[ $(pinrow) == "new	me	$HOME/spot	"*stopped* ]]'
+ok "a pinned folder you stopped last is the folder" '[[ $(pinrow) == "new	me	$HOME/spot	"* && $(pinrow) != *stopped* ]]'
 ok "and the older open one still has its row" '"$hq" _refresh x | grep -q "^attach	me	$older	"'
-ok "which is what enter offers back"     '[[ $(lib resumable me ~/spot) == "$spot	"* ]]'
+# one Claude ended itself, which it calls "stopped" too, is still the one you were in
+python3 - "$HOME/.claude/fake-agents.json" "$older" <<'J'
+import json, sys
+rows = json.load(open(sys.argv[1]))
+for r in rows:
+    if r["id"] == sys.argv[2]:
+        r.pop("pid", None); r["state"] = "stopped"
+json.dump(rows, open(sys.argv[1], "w"))
+J
+sleep 1; touch "$HQ_STATE/$older.opened"
+ok "a session Claude ended itself is still the pinned one" '[[ $(pinrow) == "attach	me	$older	"* ]]'
 "$hq" pin ~/spot >/dev/null   # unpinned again, for the pin tests below
 t kill-pane -t "$above"; t set-environment -gu FAKE_ATTACH; unset FAKE_ATTACH
 
@@ -366,6 +358,15 @@ ok "enter clears those and no others"    '[[ $(left) == "develop dirty fresh hel
 t send-keys -t hq:tidy Enter
 eval "$(grep " squashed " "$HQ_STATE/tidied.log" | cut -d' ' -f4-)"
 ok "and the log brings a branch back"    '[[ $(git -C "$z" rev-parse squashed) == "$sha" ]]'
+
+# a project whose last session is days old but never stopped by you: enter goes back to it
+old=$(python3 -c 'import time; print(int((time.time() - 9 * 86400) * 1000))')
+export HQ_AGENTS='[{"id":"0dd5e551","sessionId":"0dd5e551-0000-4000-8000-000000000000","cwd":"'"$HOME/desk"'","name":"desk","kind":"background","state":"done","startedAt":'"$old"',"acct":"me"}]'
+deskrow() { "$hq" _refresh | plain | grep -m1 "^\(new\|attach\)	me	[^	]*	.*lobby"; }
+ok "a project is the old session you didn't stop" '[[ $(deskrow) == "attach	me	0dd5e551	"* ]]'
+touch "$HQ_STATE/0dd5e551.stopped"
+ok "and, once you stop it, the project"   '[[ $(deskrow) == "new	me	$HOME/desk	"* ]]'
+rm -f "$HQ_STATE/0dd5e551.stopped"; unset HQ_AGENTS
 
 # search
 lib index

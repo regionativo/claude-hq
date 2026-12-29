@@ -75,7 +75,7 @@ Pull requests need [`gh`](https://cli.github.com), logged in. hq asks GitHub for
 | `@` | start on the next account |
 | `ctrl-a` / `ctrl-r` | show every project / refresh |
 
-Type a folder path that isn't listed and press enter to start there. **Inside a session, `ctrl-z` leaves it running and brings the INDEX back; `/exit` stops it first.** Enter on a project whose last session you stopped offers to resume that conversation, or to start a new one.
+Type a folder path that isn't listed and press enter to start there. **Inside a session, `ctrl-z` leaves it running and brings the INDEX back; `/exit` stops it first.** Enter on a project opens the session you used last there, unless you stopped it: then it starts a new one, and `ctrl-s` finds the old conversation.
 
 Anywhere in tmux, after your prefix:
 
