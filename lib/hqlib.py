@@ -9,7 +9,8 @@
     agents                every account's sessions, as JSON
     ids ACCOUNT DIR       ids of the background sessions in a folder
     latest ACCOUNT DIR    id of the newest saved conversation in a folder
-    exitwatch ACCOUNT ID PID   while PID has that session open, end it on /exit
+    exitwatch ACCOUNT ID PID   while PID has that session open, end it on /exit or /stop
+    running ACCOUNT ID    whether Claude is running that session
     end ID PID            close the `claude attach ID` PID runs, noting it should stop
     stale DAYS            scratchpads untouched that long
     pin DIR               pin a project, or unpin it
@@ -1116,14 +1117,15 @@ def cmd_ids(acct, folder):
 
 
 def attach_client(bid, parent):
-    """The pid of `claude attach BID` that PARENT started, or None."""
+    """The pid of `claude attach BID` that PARENT started, or None. On /exit or /stop, Claude
+    turns that process into its agent view at once, and it says `claude agents` from then on."""
     try:
         out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,args="], stdout=subprocess.PIPE, timeout=5).stdout.decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError):
         return None
     for line in out.splitlines():
         f = line.split(None, 2)
-        if len(f) == 3 and f[1] == str(parent) and f[2].split()[-2:] == ["attach", bid]:
+        if len(f) == 3 and f[1] == str(parent) and (f[2].split()[-2:] == ["attach", bid] or f[2].split()[-1:] == ["agents"]):
             return int(f[0])
     return None
 
@@ -1134,6 +1136,10 @@ def cmd_end(bid, parent):
     pid = attach_client(bid, parent)
     if pid is None:
         sys.exit(1)
+    end_client(bid, pid)
+
+
+def end_client(bid, pid):
     os.makedirs(STATE, mode=0o700, exist_ok=True)
     open("%s/%s.exited" % (STATE, bid), "w").close()
     try:
@@ -1183,10 +1189,31 @@ def newest_conversation(acct, sid):
     return sid
 
 
+def args_of(pid):
+    try:
+        out = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], stdout=subprocess.PIPE, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return out.decode("utf-8", "replace").split()
+
+
+def running(acct, bid):
+    """Claude is running session BID: it has a process. If Claude's list can't be had, say so."""
+    rows = ask_claude(acct)
+    return not rows or any(r.get("id") == bid and r.get("active") for r in rows)
+
+
+def cmd_running(acct, bid):
+    sys.exit(0 if running(acct, bid) else 1)
+
+
 def cmd_exitwatch(acct, bid, parent):
-    """While PARENT has `claude attach BID` open, watch its conversation for /exit. Claude takes
-    /exit there to mean "back to the agent view" and leaves the session running; hq takes it
-    to mean what it says, as cmd_end. Follows /clear, which goes on in a new transcript."""
+    """While PARENT has `claude attach BID` open, see that you leave it the way you meant to.
+    /exit, /stop and the left arrow all turn the attach into Claude's agent view: /exit leaves
+    the session running there, /stop ends it, and the arrow only goes to that view. hq takes
+    /exit and /stop to mean you're done (as cmd_end), and the arrow to mean "back to the
+    INDEX" (as ctrl-z): you never stay in the agent view. /exit is in the conversation, which
+    this follows through /clear; /stop leaves no record there, only its process ending."""
     import calendar
     since = time.time() - 2
     row = next((r for r in ask_claude(acct) if r.get("id") == bid), None)
@@ -1198,7 +1225,7 @@ def cmd_exitwatch(acct, bid, parent):
         time.sleep(0.25)
     if not row or not pid:
         return
-    cur, path, pos, seen = row.get("sessionId") or "", None, 0, set()
+    cur, path, pos, seen, view = row.get("sessionId") or "", None, 0, set(), None
 
     def at(line):
         m = re.search(r'"timestamp":"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)', line)
@@ -1209,6 +1236,10 @@ def cmd_exitwatch(acct, bid, parent):
             os.kill(pid, 0)
         except OSError:
             return
+        if args_of(pid)[-1:] == ["agents"]:   # it went to the agent view: /exit, /stop or the arrow
+            view = view or time.time()
+        else:
+            view = None   # back in the session from there
         if path and not os.path.exists(path):   # refiled, as on entering a worktree
             path = None
         if path is None:
@@ -1226,7 +1257,7 @@ def cmd_exitwatch(acct, bid, parent):
             pos += end
             for line in chunk[:end].decode("utf-8", "replace").splitlines():
                 if is_exit(line) and at(line) >= since:
-                    cmd_end(bid, parent)
+                    end_client(bid, pid)
                     return
             # /clear: a new transcript in the same folder that says it came from this one
             for p in glob.glob(os.path.dirname(path) + "/*.jsonl"):
@@ -1236,6 +1267,15 @@ def cmd_exitwatch(acct, bid, parent):
                 if cleared_from(p, cur):
                     cur, path, pos, seen = os.path.basename(p)[:-6], p, 0, set()
                     break
+        if view and not running(acct, bid):   # /stop
+            end_client(bid, pid)
+            return
+        if view and time.time() - view > 5:   # neither /exit nor /stop came: the arrow
+            try:
+                os.kill(pid, 15)
+            except OSError:
+                pass
+            return
         time.sleep(0.5)
 
 
@@ -1705,7 +1745,7 @@ def main():
         {"list": cmd_list, "ids": cmd_ids, "latest": cmd_latest, "index": cmd_index, "badge": cmd_badge,
          "waiting": cmd_waiting, "seen": cmd_seen, "status": cmd_status, "pin": cmd_pin, "repin": cmd_repin, "prs": cmd_prs,
          "tidy": cmd_tidy, "tidy-kept": cmd_tidy_kept, "tidy-do": cmd_tidy_do, "hooks": cmd_hooks, "note": cmd_note,
-         "end": cmd_end, "exitwatch": cmd_exitwatch}[cmd](*args)
+         "end": cmd_end, "exitwatch": cmd_exitwatch, "running": cmd_running}[cmd](*args)
 
 
 if __name__ == "__main__":
