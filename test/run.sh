@@ -205,6 +205,7 @@ mkdir -p "$proj/pasted"; cp "$HOME/pasted.jsonl" "$proj/pasted/pasted.jsonl"
 ok "the preview has what you pasted, not Claude's summary" 'lib preview attach me x "$HOME" pasted | plain | tr "\n" " " | grep -q "you *paint the *walrus *claude *Which colour"'
 rm -r "$proj/pasted"
 short() { "$hq" _refresh | plain | tr "\037" "@"; }
+rest() { short | grep -v -e "^scratch	" -e "^tidy	"; }   # under the new scratchpad and tidying up
 # which heading a target is under, and the order of the targets
 under() { short | awk -F'\t' -v id="$1" 'match($4, /(PINNED|RECENT)@/) {h = substr($4, RSTART, RLENGTH - 1)} $3 == id {print h}'; }
 z="$HOME/code/apps/zebra" a="$HOME/code/work/acme"
@@ -214,16 +215,17 @@ ok "they line up in a column"            '[[ $(at left) -eq 1 ]]'
 ok "the branch is past the last used"    'short | tr "@" "\n" | cut -f1-4 | awk "/ zebra ─/ {i = index(\$0, \"now\") - index(\$0, \" zebra\")} /apps\/zebra  / && !j {j = match(\$0, /(main|master) *\$/) - index(\$0, \" ~\")} END {exit !(i && j >= i + 5)}"'
 ok "nothing is pinned to begin with"     '[[ $(under "$z") == RECENT ]] && ! short | grep -q PINNED'
 "$hq" pin "$z" >/dev/null; (cd "$HOME/desk" && "$hq" pin >/dev/null)
-ok "a pinned project goes to the top"    '[[ $(under "$z") == PINNED ]] && short | head -2 | grep -q "	$z	"'
+ok "a new scratchpad is above the pins"  '[[ $(short | head -1 | cut -f1) == scratch ]]'
+ok "a pinned project goes to the top"    '[[ $(under "$z") == PINNED ]] && rest | head -2 | grep -q "	$z	"'
 ok "or its latest session, if it has one" '[[ $(under "$many") == PINNED ]]'
 touch -t 203001010000 "$HQ_STATE/$many.opened"
-ok "the last used is first"              '[[ $(short | head -1 | cut -f3) == "$many" ]]'
+ok "the last used is first"              '[[ $(rest | head -1 | cut -f3) == "$many" ]]'
 rm "$HQ_STATE/$many.opened"
 "$hq" pin "$HOME/desk" >/dev/null
 ok "unpinned, it is back with the rest"  '[[ $(under "$many") == RECENT ]]'
 cp "$HQ_STATE/pins" "$HOME/pins"
 for n in 1 2 3 4 5 6 7 8; do mkdir -p "$HOME/many/p$n"; "$hq" pin "$HOME/many/p$n" >/dev/null; done
-ok "seven pins show, a search has all"   '[[ $(short | awk -F"\t" "/RECENT@/ {exit} \$1 != \"more\"" | wc -l) -eq 7 ]] && short | grep -q "2 more pinned" && [[ $("$hq" _refresh x | grep -c "	$HOME/many/p") == 8 ]]'
+ok "seven pins show, a search has all"   '[[ $(rest | awk -F"\t" "/RECENT@/ {exit} \$1 != \"more\"" | wc -l) -eq 7 ]] && short | grep -q "2 more pinned" && [[ $("$hq" _refresh x | grep -c "	$HOME/many/p") == 8 ]]'
 cp "$HOME/pins" "$HQ_STATE/pins"
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 t set-environment -g FAKE_ATTACH 100; t respawn-pane -k -t "$main" "$hq" home

@@ -1215,8 +1215,8 @@ def columns(lists, room):
 
 
 def cmd_list():
-    """Pinned projects, then every session and project, the last used first. Two lines each: what it
-    is, then where it is. The preview has the conversation."""
+    """A new scratchpad and tidying up, then pinned projects, then every session and project, the last
+    used first. Two lines each: what it is, then where it is. The preview has the conversation."""
     notes = load_notes()
     with concurrent.futures.ThreadPoolExecutor() as pool:   # git and Claude take about as long
         looking = pool.submit(lambda: look_all(every_repo()))
@@ -1292,6 +1292,19 @@ def cmd_list():
             continue
         projects[real] = (touched(real), path)
 
+    # At the top, above the pins: a new scratchpad and what can be cleaned up.
+    first = NAMES[0]
+    other = "   " + FAINT + "@: on " + NAMES[1] + OFF if WIDE else ""
+    emit("scratch\t%s\t%s\t%s %s+%s   %snew scratchpad%s%s\t%s\tscratch\t" % (
+        first, SCRATCH[first], tag(first), fg(ORANGE, "1;"), OFF, fg(ORANGE), OFF, other, SCRATCH[first]))
+    go, _ = cluttered(found, rows)
+    if go:
+        kinds = [(n, "%d %s%s" % (n, what, "" if n == 1 else end)) for kind, what, end in (
+            ("worktree", "merged worktree", "s"), ("branch", "merged branch", "es"), ("scratchpad", "old scratchpad", "s"))
+            for n in [sum(1 for i in go if i[0] == kind)]]
+        emit("tidy\t-\t-\t%s%s✦%s   %stidy up%s  %s%s%s\t\ttidy\t" % (
+            edge, fg(ORANGE), OFF, TEXT, OFF, DIM, " · ".join(t for n, t in kinds if n), OFF))
+
     # A pinned project is its latest session, or the project itself when it has none.
     top, shown = [], set()
     for real in pinned:
@@ -1327,18 +1340,6 @@ def cmd_list():
         hidden += not keep
         emit(row, keep, "RECENT")
 
-    # At the end, a new scratchpad and what can be cleaned up.
-    first = NAMES[0]
-    other = "   " + FAINT + "@: on " + NAMES[1] + OFF if WIDE else ""
-    emit("scratch\t%s\t%s\t%s %s+%s   %snew scratchpad%s%s\t%s\tscratch\t" % (
-        first, SCRATCH[first], tag(first), fg(ORANGE, "1;"), OFF, fg(ORANGE), OFF, other, SCRATCH[first]))
-    go, _ = cluttered(found, rows)
-    if go:
-        kinds = [(n, "%d %s%s" % (n, what, "" if n == 1 else end)) for kind, what, end in (
-            ("worktree", "merged worktree", "s"), ("branch", "merged branch", "es"), ("scratchpad", "old scratchpad", "s"))
-            for n in [sum(1 for i in go if i[0] == kind)]]
-        emit("tidy\t-\t-\t%s%s✦%s   %stidy up%s  %s%s%s\t\ttidy\t" % (
-            edge, fg(ORANGE), OFF, TEXT, OFF, DIM, " · ".join(t for n, t in kinds if n), OFF))
     if hidden:
         rows_short.append("more\t-\t-\t%s%s… %d more: finished, paused, reference or long untouched · type to search, or ctrl-a%s\t\t\t" % (
             edge, FAINT, hidden, OFF))
