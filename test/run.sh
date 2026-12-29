@@ -164,6 +164,25 @@ listed() { "$hq" _refresh x | grep -q "^attach	me	$two	"; }
 ok "stopped by you, a finished one goes"  '! listed && ! "$hq" status | grep -q "\"$two\""'
 show "$two"
 ok "and opening it brings it back"       'listed'
+
+# /exit in a session stops it; Claude itself only goes back to its agent view
+stopped() { [[ -e $HQ_STATE/$1.stopped ]] && python3 -c 'import json,sys; sys.exit(any(r["id"]==sys.argv[2] and r.get("pid") for r in json.load(open(sys.argv[1]))))' "$HOME/.claude/fake-agents.json" "$1"; }
+log_of() { ls "$HOME"/.claude/projects/*/"$(python3 -c 'import json,sys; print(*[r["sessionId"] for r in json.load(open(sys.argv[1])) if r["id"]==sys.argv[2]])' "$HOME/.claude/fake-agents.json" "$1").jsonl"; }
+sleep 1; echo '{"type":"user","message":{"content":"<command-name>/exit</command-name>"},"timestamp":"'"$(date -u +%FT%T.000Z)"'"}' >> "$(log_of "$two")"
+ok "/exit leaves the session and stops it" 'until_ok "[[ -z \$(t show-options -p -t $main -qv @hq_sid) ]]" && stopped "$two"'
+mkdir "$HOME/spot"; "$hq" new ~/spot >/dev/null 2>&1
+spot=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[-1]["id"])' "$HOME/.claude/fake-agents.json")
+until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $spot ]]"; sleep 1
+echo '{"type":"user","message":{"content":"paint the fence"}}' >> "$(log_of "$spot")"
+ok "an open session is not offered back" '[[ -z $(lib resumable me ~/spot) ]]'
+"$hq" end "$main"
+ok "so does the stop key"                'until_ok "[[ -z \$(t show-options -p -t $main -qv @hq_sid) ]]" && stopped "$spot"'
+ok "and then it is offered back"         '[[ $(lib resumable me ~/spot) == "$spot	spot	paint the fence" ]]'
+until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
+t send-keys -t "$main" -l "$HOME/spot"; sleep 1; t send-keys -t "$main" Enter
+ok "enter on its folder asks"            'until_ok "t capture-pane -p -t $main | grep -q \"You stopped spot here. It was on: paint the fence\""'
+t send-keys -t "$main" Enter
+ok "and enter resumes it, not a new one" 'until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $spot ]]" && [[ $(grep -o "\"cwd\": \"$HOME/spot\"" ~/.claude/fake-agents.json | wc -l) -eq 1 ]]'
 t kill-pane -t "$above"; t set-environment -gu FAKE_ATTACH; unset FAKE_ATTACH
 
 # opened from the INDEX, in place, the pane's folder has to follow

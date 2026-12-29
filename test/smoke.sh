@@ -95,6 +95,11 @@ ok "promote moves the folder"            '[[ -d $new/.git && ! -e $dir ]]'
 ok "and resumes that conversation, not a copy" '[[ $(ours sessionId) == "$sid" && $(ours cwd) == "$new" ]]'
 ok "with what was said still in it"      'until_ok 15 "screen | grep -qi marmalade"'
 ok "filed under the new folder"          '[[ -s $cfg/projects/$(slug "$new")/$sid.jsonl && ! -e $log ]]'
-id=$(ours id); clear_ours
+id=$(ours id)
+# The promoted folder is a new git repo: Claude asks to trust it first.
+if screen | grep -q "Trust this folder"; then t send-keys -t hq:control Down; sleep 0.5; t send-keys -t hq:control Enter; sleep 2; fi
+t send-keys -t hq:control -l /exit; sleep 1; t send-keys -t hq:control Enter
+ok "/exit stops it and brings the INDEX back" 'until_ok 15 "[[ \$(ours state) == stopped ]]" && until_ok 10 "screen | grep -q \"new scratchpad\""'
+clear_ours
 ok "a cleared session is gone"           '[[ -z $(ours id) ]]'
 exit $fail

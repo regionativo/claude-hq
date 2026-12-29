@@ -9,6 +9,9 @@
     agents                every account's sessions, as JSON
     ids ACCOUNT DIR       ids of the background sessions in a folder
     latest ACCOUNT DIR    id of the newest saved conversation in a folder
+    resumable ACCOUNT DIR the session you stopped there last: ID NAME WHAT_YOU_ASKED
+    exitwatch ACCOUNT ID PID   while PID has that session open, end it on /exit
+    end ID PID            close the `claude attach ID` PID runs, noting it should stop
     stale DAYS            scratchpads untouched that long
     pin DIR               pin a project, or unpin it
     repin OLD NEW         a pinned folder has moved
@@ -1093,6 +1096,111 @@ def cmd_ids(acct, folder):
             print(r["id"])
 
 
+def cmd_resumable(acct, folder):
+    """The newest session in a folder, if you stopped it and something was said in it:
+    ID, NAME and what you last asked. Enter on the project offers it back."""
+    here = os.path.realpath(folder)
+    rows = [r for r in background(agents()) if r["acct"] == acct and os.path.realpath(r.get("cwd") or "/") == here]
+    if not rows:
+        return
+    r = max(rows, key=lambda r: r.get("startedAt") or 0)
+    if is_open(r) or time.time() - (r.get("startedAt") or 0) / 1000 > 30 * 86400:
+        return
+    asked, said = session_lines(acct, r.get("sessionId", ""))
+    if said == NOTHING or not (asked or said):
+        return
+    print("%s\t%s\t%s" % (r["id"], r.get("name") or r["id"], " ".join((asked or said).split())[:90]))
+
+
+def attach_client(bid, parent):
+    """The pid of `claude attach BID` that PARENT started, or None."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,args="], stdout=subprocess.PIPE, timeout=5).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in out.splitlines():
+        f = line.split(None, 2)
+        if len(f) == 3 and f[1] == str(parent) and f[2].split()[-2:] == ["attach", bid]:
+            return int(f[0])
+    return None
+
+
+def cmd_end(bid, parent):
+    """End your visit to BID for good: note it, and close the attach that PARENT runs. bin/hq
+    then stops the session."""
+    pid = attach_client(bid, parent)
+    if pid is None:
+        sys.exit(1)
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    open("%s/%s.exited" % (STATE, bid), "w").close()
+    try:
+        os.kill(pid, 15)
+    except OSError:
+        sys.exit(1)
+
+
+EXIT_LINE = re.compile(r'<command-name>/(exit|quit)</command-name>')
+
+
+def cmd_exitwatch(acct, bid, parent):
+    """While PARENT has `claude attach BID` open, watch its conversation for /exit. Claude takes
+    /exit there to mean "back to the agent view" and leaves the session running; hq takes it
+    to mean what it says, as cmd_end. Follows /clear, which goes on in a new transcript."""
+    import calendar
+    since = time.time() - 2
+    row = next((r for r in ask_claude(acct) if r.get("id") == bid), None)
+    pid = None
+    for _ in range(40):   # the attach starts alongside this
+        pid = attach_client(bid, parent)
+        if pid:
+            break
+        time.sleep(0.25)
+    if not row or not pid:
+        return
+    cur, path, pos, seen = row.get("sessionId") or "", None, 0, set()
+
+    def at(line):
+        m = re.search(r'"timestamp":"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)', line)
+        return calendar.timegm(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S")) if m else 0
+
+    while True:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return
+        if path is None:
+            hits = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[acct], cur))
+            if hits:
+                path, pos = hits[0], max(0, os.path.getsize(hits[0]) - 200000)
+        if path:
+            try:
+                with open(path, "rb") as f:
+                    f.seek(pos)
+                    chunk = f.read()
+            except OSError:
+                chunk = b""
+            end = chunk.rfind(b"\n") + 1   # a line still being written waits
+            pos += end
+            for line in chunk[:end].decode("utf-8", "replace").splitlines():
+                if EXIT_LINE.search(line) and '"type":"user"' in line and at(line) >= since:
+                    cmd_end(bid, parent)
+                    return
+            # /clear: a new transcript in the same folder that says it came from this one
+            for p in glob.glob(os.path.dirname(path) + "/*.jsonl"):
+                if p == path or p in seen or mtime(p) < since:
+                    continue
+                seen.add(p)
+                try:
+                    with open(p, encoding="utf-8", errors="replace") as f:
+                        head = [next(f, "") for _ in range(20)]
+                except OSError:
+                    continue
+                if any('"derived-from"' in l and '"via":"clear"' in l and ('"id":"%s"' % cur) in l for l in head):
+                    cur, path, pos, seen = os.path.basename(p)[:-6], p, 0, set()
+                    break
+        time.sleep(0.5)
+
+
 def cmd_latest(acct, folder):
     for _, a, f in conversations(folder):
         if a == acct:
@@ -1552,7 +1660,8 @@ def main():
     else:
         {"list": cmd_list, "ids": cmd_ids, "latest": cmd_latest, "index": cmd_index, "badge": cmd_badge,
          "waiting": cmd_waiting, "seen": cmd_seen, "status": cmd_status, "pin": cmd_pin, "repin": cmd_repin, "prs": cmd_prs,
-         "tidy": cmd_tidy, "tidy-kept": cmd_tidy_kept, "tidy-do": cmd_tidy_do, "hooks": cmd_hooks, "note": cmd_note}[cmd](*args)
+         "tidy": cmd_tidy, "tidy-kept": cmd_tidy_kept, "tidy-do": cmd_tidy_do, "hooks": cmd_hooks, "note": cmd_note,
+         "resumable": cmd_resumable, "end": cmd_end, "exitwatch": cmd_exitwatch}[cmd](*args)
 
 
 if __name__ == "__main__":
