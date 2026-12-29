@@ -203,14 +203,36 @@ def is_open(r):
     return r.get("state") == "done" and not os.path.exists(mark)
 
 
+def last_used(r, sid=None):
+    """When either of you wrote in it, or when you last had it open."""
+    logs = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[r["acct"]], sid or r.get("sessionId")))
+    return max([(r.get("startedAt") or 0) / 1000, mtime("%s/%s.opened" % (STATE, r["id"]))] + [mtime(f) for f in logs])
+
+
+def stopped_sessions(rows, roots):
+    """Sessions you stopped in these folders (git roots) in the last 30 days, with something said
+    in them: {root: (used, acct, r, what you last asked)}, the last used in each."""
+    out = {}
+    for r in background(rows):
+        root = root_of(r.get("cwd") or HOME)
+        if root not in roots or is_open(r):
+            continue
+        sid = newest_conversation(r["acct"], r.get("sessionId", ""))   # Claude lists the one before any /clear
+        used = last_used(r, sid)
+        if time.time() - used > 30 * 86400 or used <= out.get(root, (0,))[0]:
+            continue
+        asked, said = session_lines(r["acct"], sid)
+        if said != NOTHING and (asked or said):
+            out[root] = (used, r["acct"], r, asked)
+    return out
+
+
 def open_sessions(rows=None):
     """The sessions you haven't stopped or cleared. Claude ends the process of one that has
     been finished for a while and leaves it out of its own list ("active"), but it opens as before."""
     rows = [r for r in background(agents() if rows is None else rows) if is_open(r)]
     for r in rows:
-        logs = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[r["acct"]], r.get("sessionId")))
-        # Last used: when either of you wrote, or when you last had it open.
-        r["used"] = max([(r.get("startedAt") or 0) / 1000, mtime("%s/%s.opened" % (STATE, r["id"]))] + [mtime(f) for f in logs])
+        r["used"] = last_used(r)
         r["line"] = session_lines(r["acct"], r.get("sessionId", ""))[1]
         # Claude calls a session "blocked" from the moment it opens, when all it
         # needs is a first prompt. That isn't waiting on you.
@@ -1101,19 +1123,14 @@ def cmd_ids(acct, folder):
 
 
 def cmd_resumable(acct, folder):
-    """The newest session in a folder, if you stopped it and something was said in it:
+    """The session you used last of those you stopped in a folder, if something was said in it:
     ID, NAME and what you last asked. Enter on the project offers it back."""
     here = os.path.realpath(folder)
-    rows = [r for r in background(agents()) if r["acct"] == acct and os.path.realpath(r.get("cwd") or "/") == here]
-    if not rows:
-        return
-    r = max(rows, key=lambda r: r.get("startedAt") or 0)
-    if is_open(r) or time.time() - (r.get("startedAt") or 0) / 1000 > 30 * 86400:
-        return
-    asked, said = session_lines(acct, newest_conversation(acct, r.get("sessionId", "")))
-    if said == NOTHING or not (asked or said):
-        return
-    print("%s\t%s\t%s" % (r["id"], r.get("name") or r["id"], " ".join(asked.split())[:90]))
+    rows = [r for r in agents() if r["acct"] == acct and os.path.realpath(r.get("cwd") or "/") == here]
+    found = stopped_sessions(rows, {root_of(here)})
+    if found:
+        _, _, r, asked = list(found.values())[0]
+        print("%s\t%s\t%s" % (r["id"], r.get("name") or r["id"], " ".join(asked.split())[:90]))
 
 
 def attach_client(bid, parent):
@@ -1452,10 +1469,14 @@ def cmd_list():
         emit("tidy\t-\t-\t%s%s✦%s   %stidy up%s  %s%s%s\t\ttidy\t" % (
             edge, fg(ORANGE), OFF, TEXT, OFF, DIM, " · ".join(t for n, t in kinds if n), OFF))
 
-    # A pinned project is its latest session, or the project itself when it has none.
+    # A pinned project is its latest session, or the project itself when it has none, or when
+    # the one you used last is one you stopped: then enter offers that back.
     top, shown = [], set()
+    stopped = stopped_sessions(rows, set(pinned))
     for real in pinned:
-        if real in by_root:
+        if real in stopped and real in projects and stopped[real][0] > (by_root[real][0][0] if real in by_root else 0):
+            top.append((stopped[real][0], project(projects[real][1], stopped[real][0], "stopped"), os.path.basename(real)))
+        elif real in by_root:
             used, acct, r = by_root[real][0]
             top.append((used, session(acct, r, os.path.basename(real) if real != os.path.realpath(BASE) else BASE_NAME), os.path.basename(real)))
             shown.add(r["id"])

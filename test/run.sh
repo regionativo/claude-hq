@@ -213,6 +213,15 @@ t respawn-pane -k -t "$main" env FAKE_ATTACH=3 "$HOME/hqcopy/bin/hq" home attach
 args() { ps -o args= -p "$(t display-message -p -t "$main" '#{pane_pid}')" 2>/dev/null; }
 until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $spot ]]"; echo '# updated' >> "$HOME/hqcopy/bin/hq"
 ok "an updated hq restarts in the control pane" 'until_ok "[[ \$(args) == *hqcopy/bin/hq\ home ]]" && until_ok "t capture-pane -p -t $main | grep -q \"claude ›\""'
+# a pinned folder whose last-used session you stopped: enter offers that one, not an older open one
+"$hq" new ~/spot >/dev/null 2>&1
+older=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[-1]["id"])' "$HOME/.claude/fake-agents.json")
+"$hq" stop me "$spot"; sleep 1; touch "$cleared"; "$hq" pin ~/spot >/dev/null
+pinrow() { "$hq" _refresh | plain | grep "^\(new\|attach\)	me	" | grep -m1 "spot"; }
+ok "a pinned folder shows the session you stopped last" '[[ $(pinrow) == "new	me	$HOME/spot	"*stopped* ]]'
+ok "and the older open one still has its row" '"$hq" _refresh x | grep -q "^attach	me	$older	"'
+ok "which is what enter offers back"     '[[ $(lib resumable me ~/spot) == "$spot	"* ]]'
+"$hq" pin ~/spot >/dev/null   # unpinned again, for the pin tests below
 t kill-pane -t "$above"; t set-environment -gu FAKE_ATTACH; unset FAKE_ATTACH
 
 # opened from the INDEX, in place, the pane's folder has to follow
