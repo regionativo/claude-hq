@@ -21,12 +21,21 @@ It is a bash script and a Python file with no packages to install. Sessions are 
 You need macOS, tmux 3.4+, fzf 0.66+, Python 3.9+, git 2.38+ and a recent Claude Code (built and tested with 2.1.347).
 
 ```sh
+brew install regionativo/tap/claude-hq
+hq setup
+```
+
+Homebrew brings tmux and fzf along. `hq setup` writes `~/.config/hq/config`: it asks where your projects live, and before adding a line to your tmux config, and before adding hooks to Claude Code's settings. Then run `hq`. If something looks off, `hq doctor` checks everything. `brew upgrade claude-hq` keeps it current; the tmux line and the hooks keep working across upgrades.
+
+Homebrew's own `hq` (an HTML tool) installs the same command, so the two can't be installed together. To have both, or to run hq from a clone, skip Homebrew:
+
+```sh
 brew install tmux fzf
 git clone https://github.com/regionativo/claude-hq ~/.local/share/claude-hq
 ~/.local/share/claude-hq/install.sh
 ```
 
-The installer links `hq` into `~/.local/bin` and writes `~/.config/hq/config`. It asks where your projects live, and before adding a line to your tmux config, and before adding hooks to Claude Code's settings. Then run `hq`. If something looks off, `hq doctor` checks everything.
+From a clone, the installer also links `hq` into `~/.local/bin`, and `git pull` updates it.
 
 With [tpm](https://github.com/tmux-plugins/tpm), `set -g @plugin 'regionativo/claude-hq'` loads the tmux keys; run the installer from `~/.tmux/plugins/claude-hq` for the rest.
 
@@ -109,13 +118,13 @@ account work     ~/.claude-work "#d8a657" ~/code/work
 - **How far back search goes.** Claude Code deletes conversations after 30 days unless you raise `cleanupPeriodDays` in its settings.
 - **What it stores.** Everything stays on your machine; the only thing hq asks the network for is your list of pull requests. The search data (`~/.cache/hq`) is a copy of what was said in your conversations, across all your accounts, readable only by you.
 - **What promote moves.** Claude files conversations by folder path, so promote also moves that folder's entry in Claude's `projects` directory. This is an internal layout, and a Claude Code update could change it.
-- **Name clash.** Homebrew has an unrelated `hq` (an HTML tool). If you use it, link this one under another name.
+- **Name clash.** Homebrew has an unrelated `hq` (an HTML tool). If you use it, install hq from a clone and link it under another name.
 
 ## Uninstall
 
 ```sh
 hq hooks remove
-rm ~/.local/bin/hq
+brew uninstall claude-hq     # or, from a clone: rm ~/.local/bin/hq
 rm -rf ~/.local/share/claude-hq ~/.config/hq ~/.cache/hq ~/.local/state/hq
 ```
 

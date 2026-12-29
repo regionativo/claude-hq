@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Links `hq` into ~/.local/bin, writes a starter config, and offers to add the
-# tmux line and the Claude hooks. Safe to run again.
+# Links `hq` into ~/.local/bin (unless Homebrew installed it), writes a starter
+# config, and offers to add the tmux line and the Claude hooks. Safe to run again.
 set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 hq="$root/bin/hq"
@@ -8,14 +8,24 @@ link="$HOME/.local/bin/hq"
 config="${HQ_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/hq/config}"
 ask() { local r; read -rp "$1 [y/N] " r && [[ $r == [yY]* ]]; }
 
-mkdir -p "$(dirname "$link")"
-if [[ -e $link || -L $link ]] && [[ $(readlink "$link") != "$hq" ]]; then
-  echo "There is already another $link, so it was left alone."
-  echo "Link hq yourself under a name you like: ln -s $hq ~/.local/bin/<name>"
-else
-  ln -sfn "$hq" "$link" && echo "Linked $link"
+# Homebrew has already put hq on your PATH. Its Cellar folder changes with each
+# version, so the tmux line and the hooks point at the opt folder, which doesn't.
+brew=
+case $root in
+  */Cellar/claude-hq/*) brew=1 root="${root%%/Cellar/claude-hq/*}/opt/claude-hq/libexec" hq="$root/bin/hq" ;;
+  */opt/claude-hq/*) brew=1 ;;
+esac
+
+if [[ -z $brew ]]; then
+  mkdir -p "$(dirname "$link")"
+  if [[ -e $link || -L $link ]] && [[ $(readlink "$link") != "$hq" ]]; then
+    echo "There is already another $link, so it was left alone."
+    echo "Link hq yourself under a name you like: ln -s $hq ~/.local/bin/<name>"
+  else
+    ln -sfn "$hq" "$link" && echo "Linked $link"
+  fi
 fi
-case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "Add ~/.local/bin to your PATH to run it as hq." ;; esac
+[[ -n $brew ]] || case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "Add ~/.local/bin to your PATH to run it as hq." ;; esac
 
 if [[ ! -e $config ]]; then
   read -rp "Where do your projects live? [~/code] " code
