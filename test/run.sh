@@ -168,7 +168,11 @@ ok "and opening it brings it back"       'listed'
 # /exit in a session stops it; Claude itself only goes back to its agent view
 stopped() { [[ -e $HQ_STATE/$1.stopped ]] && python3 -c 'import json,sys; sys.exit(any(r["id"]==sys.argv[2] and r.get("pid") for r in json.load(open(sys.argv[1]))))' "$HOME/.claude/fake-agents.json" "$1"; }
 log_of() { ls "$HOME"/.claude/projects/*/"$(python3 -c 'import json,sys; print(*[r["sessionId"] for r in json.load(open(sys.argv[1])) if r["id"]==sys.argv[2]])' "$HOME/.claude/fake-agents.json" "$1").jsonl"; }
-sleep 1; echo '{"type":"user","message":{"content":"<command-name>/exit</command-name>"},"timestamp":"'"$(date -u +%FT%T.000Z)"'"}' >> "$(log_of "$two")"
+now() { date -u +%FT%T.000Z; }
+sleep 1; echo '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"<command-name>/exit</command-name>"}]},"timestamp":"'"$(now)"'"}' >> "$(log_of "$two")"
+sleep 3
+ok "a tool's output that mentions /exit is not one" '[[ $(t show-options -p -t $main -qv @hq_sid) == "$two" ]]'
+echo '{"type":"user","message":{"content":"<command-name>/exit</command-name>"},"timestamp":"'"$(now)"'"}' >> "$(log_of "$two")"
 ok "/exit leaves the session and stops it" 'until_ok "[[ -z \$(t show-options -p -t $main -qv @hq_sid) ]]" && stopped "$two"'
 mkdir "$HOME/spot"; "$hq" new ~/spot >/dev/null 2>&1
 spot=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[-1]["id"])' "$HOME/.claude/fake-agents.json")
@@ -178,9 +182,27 @@ ok "an open session is not offered back" '[[ -z $(lib resumable me ~/spot) ]]'
 "$hq" end "$main"
 ok "so does the stop key"                'until_ok "[[ -z \$(t show-options -p -t $main -qv @hq_sid) ]]" && stopped "$spot"'
 ok "and then it is offered back"         '[[ $(lib resumable me ~/spot) == "$spot	spot	paint the fence" ]]'
+# after /clear Claude still lists the conversation from before it; the prompt may sit far back
+spotlog=$(log_of "$spot"); cleared="$(dirname "$spotlog")/$(python3 -c 'import uuid; print(uuid.uuid4())').jsonl"
+python3 - "$cleared" "$(basename "$spotlog" .jsonl)" <<'J'
+import json, sys
+out, sid = sys.argv[1:]
+with open(out, "w") as f:
+    for e in ({"type": "derived-from", "v": 1, "sessions": [{"type": "claude_code_session", "id": sid, "via": "clear"}]},
+              {"type": "user", "message": {"content": "carry on with the gate"}},
+              {"type": "api-request-blob", "message": {"role": "user", "content": "x" * 500000}},
+              {"type": "last-prompt", "lastPrompt": "carry on with the gate"},
+              {"type": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}}):
+        f.write(json.dumps(e, separators=(",", ":")) + "\n")
+J
+ok "it shows what came after /clear, however far back" '[[ $(lib resumable me ~/spot) == "$spot	spot	carry on with the gate" ]]'
 until_ok "t capture-pane -p -t $main | grep -q 'claude ›'"; sleep 1
 t send-keys -t "$main" -l "$HOME/spot"; sleep 1; t send-keys -t "$main" Enter
-ok "enter on its folder asks"            'until_ok "t capture-pane -p -t $main | grep -q \"You stopped spot here. It was on: paint the fence\""'
+ok "enter on its folder asks"            'until_ok "t capture-pane -p -t $main | grep -q \"You stopped spot here. You last asked: carry on with the gate\""'
+t send-keys -t "$main" C-c
+ok "ctrl-c there goes back to the INDEX" 'until_ok "! t capture-pane -p -t $main | grep -q \"You stopped\" && t capture-pane -p -t $main | grep -q \"claude ›\""'
+sleep 1; t send-keys -t "$main" -l "$HOME/spot"; sleep 1; t send-keys -t "$main" Enter
+until_ok "t capture-pane -p -t $main | grep -q 'You stopped spot'"
 t send-keys -t "$main" Enter
 ok "and enter resumes it, not a new one" 'until_ok "[[ \$(t show-options -p -t $main -qv @hq_sid) == $spot ]]" && [[ $(grep -o "\"cwd\": \"$HOME/spot\"" ~/.claude/fake-agents.json | wc -l) -eq 1 ]]'
 

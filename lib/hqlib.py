@@ -273,13 +273,15 @@ PASTED = re.compile(r"\s*</?pasted_content\b[^>]*>")   # what Claude Code puts a
 
 def exchange(path, head=False, nbytes=400000):
     """(first or last real prompt, last reply) of a transcript."""
-    user = claude = None
+    user = claude = last = None
     lines = tail_lines(path, nbytes) if not head else open(path, encoding="utf-8", errors="replace").read().splitlines()
     for line in lines:
         try:
             e = json.loads(line)
         except ValueError:
             continue
+        if e.get("type") == "last-prompt" and isinstance(e.get("lastPrompt"), str):
+            last = e["lastPrompt"]   # Claude's note of it, for when the prompt itself is further back
         t = [x for x in texts(e) if x.strip()]
         if not t:
             continue
@@ -291,6 +293,8 @@ def exchange(path, head=False, nbytes=400000):
             user, claude = PASTED.sub("", t[-1]).strip(), None
         elif e.get("type") == "assistant":
             claude = t[-1]
+    if user is None and not head and last and last.strip():
+        user = last
     return user, claude
 
 
@@ -1106,10 +1110,10 @@ def cmd_resumable(acct, folder):
     r = max(rows, key=lambda r: r.get("startedAt") or 0)
     if is_open(r) or time.time() - (r.get("startedAt") or 0) / 1000 > 30 * 86400:
         return
-    asked, said = session_lines(acct, r.get("sessionId", ""))
+    asked, said = session_lines(acct, newest_conversation(acct, r.get("sessionId", "")))
     if said == NOTHING or not (asked or said):
         return
-    print("%s\t%s\t%s" % (r["id"], r.get("name") or r["id"], " ".join((asked or said).split())[:90]))
+    print("%s\t%s\t%s" % (r["id"], r.get("name") or r["id"], " ".join(asked.split())[:90]))
 
 
 def attach_client(bid, parent):
@@ -1139,7 +1143,45 @@ def cmd_end(bid, parent):
         sys.exit(1)
 
 
-EXIT_LINE = re.compile(r'<command-name>/(exit|quit)</command-name>')
+def is_exit(line):
+    """A transcript line that is you typing /exit (or /quit): Claude's record of a local
+    command, not text that only mentions one, such as a tool's output."""
+    if "/exit</command-name>" not in line and "/quit</command-name>" not in line:
+        return False
+    try:
+        e = json.loads(line)
+    except ValueError:
+        return False
+    c = (e.get("message") or {}).get("content")
+    return e.get("type") == "user" and not e.get("isSidechain") and isinstance(c, str) and \
+        re.match(r"\s*<command-name>/(exit|quit)</command-name>", c) is not None
+
+
+def cleared_from(path, sid):
+    """Transcript PATH is where /clear carried on conversation SID."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            head = [next(f, "") for _ in range(20)]
+    except OSError:
+        return False
+    return any('"derived-from"' in l and '"via":"clear"' in l and ('"id":"%s"' % sid) in l for l in head)
+
+
+def newest_conversation(acct, sid):
+    """SID, or the conversation /clear has carried it on in since. Claude lists a stopped
+    session under the conversation it had before any /clear, but opens the newest."""
+    for _ in range(100):
+        hits = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[acct], sid))
+        if not hits:
+            return sid
+        after = mtime(hits[0]) - 60
+        # any folder: a conversation is refiled when it moves into a worktree
+        nxt = [p for p in glob.glob("%s/projects/*/*.jsonl" % CONFIG[acct])
+               if p != hits[0] and mtime(p) >= after and cleared_from(p, sid)]
+        if not nxt:
+            return sid
+        sid = os.path.basename(max(nxt, key=mtime))[:-6]
+    return sid
 
 
 def cmd_exitwatch(acct, bid, parent):
@@ -1168,6 +1210,8 @@ def cmd_exitwatch(acct, bid, parent):
             os.kill(pid, 0)
         except OSError:
             return
+        if path and not os.path.exists(path):   # refiled, as on entering a worktree
+            path = None
         if path is None:
             hits = glob.glob("%s/projects/*/%s.jsonl" % (CONFIG[acct], cur))
             if hits:
@@ -1182,7 +1226,7 @@ def cmd_exitwatch(acct, bid, parent):
             end = chunk.rfind(b"\n") + 1   # a line still being written waits
             pos += end
             for line in chunk[:end].decode("utf-8", "replace").splitlines():
-                if EXIT_LINE.search(line) and '"type":"user"' in line and at(line) >= since:
+                if is_exit(line) and at(line) >= since:
                     cmd_end(bid, parent)
                     return
             # /clear: a new transcript in the same folder that says it came from this one
@@ -1190,12 +1234,7 @@ def cmd_exitwatch(acct, bid, parent):
                 if p == path or p in seen or mtime(p) < since:
                     continue
                 seen.add(p)
-                try:
-                    with open(p, encoding="utf-8", errors="replace") as f:
-                        head = [next(f, "") for _ in range(20)]
-                except OSError:
-                    continue
-                if any('"derived-from"' in l and '"via":"clear"' in l and ('"id":"%s"' % cur) in l for l in head):
+                if cleared_from(p, cur):
                     cur, path, pos, seen = os.path.basename(p)[:-6], p, 0, set()
                     break
         time.sleep(0.5)
