@@ -25,7 +25,7 @@ brew install regionativo/tap/claude-hq
 hq setup
 ```
 
-Homebrew brings tmux and fzf along. `hq setup` writes `~/.config/hq/config`: it asks where your projects live, and before adding a line to your tmux config, and before adding hooks to Claude Code's settings. Then run `hq`. If something looks off, `hq doctor` checks everything. `brew upgrade claude-hq` keeps it current; the tmux line and the hooks keep working across upgrades.
+Homebrew brings tmux and fzf along. `hq setup` writes `~/.config/hq/config`: it asks where your projects live, and before adding a line to your tmux config, and before adding hooks to Claude Code's settings. Then run `hq`. If something looks off, `hq doctor` checks everything. `brew upgrade claude-hq` keeps it current; the tmux line and the hooks keep working across upgrades. A running INDEX picks up the new version the next time it comes back.
 
 Homebrew's own `hq` (an HTML tool) installs the same command, so the two can't be installed together. To have both, or to run hq from a clone, skip Homebrew:
 
