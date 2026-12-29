@@ -20,6 +20,7 @@
 #   hq hooks install     add the Claude Code hooks behind the waiting badges
 #   hq hooks remove      take them out again
 #   hq doctor            check dependencies, accounts and hooks
+#   hq setup             write a config, and offer the tmux line and the hooks
 #
 # In the INDEX:
 #   enter    open the session / start one     ctrl-s  search past conversations
@@ -792,6 +793,7 @@ case $cmd in
   tag)      tag_control ;;
   hooks)    hooks "$@" ;;
   doctor)   doctor ;;
+  setup)    exec "$(dirname "$(dirname "$SELF")")/install.sh" ;;
   badge)    lib badge ;;
   status)   lib status ;;
   seen)     lib seen "${1:?session id}" ;;
